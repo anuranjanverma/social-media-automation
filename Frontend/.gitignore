@@ -31,6 +31,11 @@ dist-ssr
 *.sln
 *.sw?
 
+# Local environment files (never commit)
+.env
+.env.*
+!.env.example
+
 # SocialAI Studio local data (never commit)
 data/*
 !data/legacy/

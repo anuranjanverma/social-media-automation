@@ -15,6 +15,64 @@ export type Category = (typeof CATEGORIES)[number];
 export const EVENT_KINDS = ["official_observance", "ai_suggestion", "custom"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
+/** Preset industries for client, calendar and AI-planning forms. */
+export const INDUSTRIES = [
+  "Healthcare",
+  "Hospital",
+  "Clinic",
+  "Dental",
+  "Pharmaceutical",
+  "Medical education",
+  "Fitness & wellness",
+  "Beauty & personal care",
+  "Education",
+  "Retail",
+  "E-commerce",
+  "Food & beverage",
+  "Hospitality & travel",
+  "Finance & banking",
+  "Insurance",
+  "Real estate",
+  "Technology",
+  "Software & SaaS",
+  "Telecommunications",
+  "Manufacturing",
+  "Automotive",
+  "Construction",
+  "Energy & utilities",
+  "Logistics & transport",
+  "Nonprofit",
+  "Government",
+  "Media & entertainment",
+  "Legal",
+  "Consulting",
+  "Other",
+] as const;
+
+/** Canonical content formats, shared with the spreadsheet importer. */
+export const CONTENT_TYPES = [
+  "Reel",
+  "Static post",
+  "Carousel",
+  "Story",
+  "Video",
+  "Short video",
+  "Image",
+  "Post",
+  "Caption",
+  "Blog",
+  "Email",
+  "Poll",
+  "Live",
+  "GIF",
+] as const;
+
+/** Keep a stored custom value selectable even when it is not one of the presets. */
+export function withCurrent(options: readonly string[], current: string): string[] {
+  const list = [...options];
+  return current && !list.includes(current) ? [current, ...list] : list;
+}
+
 export type Scope =
   | { scope: "date"; date: string }
   | { scope: "week"; start: string }
@@ -30,6 +88,12 @@ export type PlanRequest = {
   region: string;
   theme: string;
   maxEvents: number;
+  /** When set, the generated events belong to this client instead of the Global Calendar. */
+  client_id?: string | null;
+  client_name?: string | null;
+  /** Injected into the system prompt when the user opts in. */
+  client_description?: string | null;
+  use_client_profile?: boolean;
 };
 
 export function addDays(iso: string, n: number): string {
@@ -78,20 +142,30 @@ export function buildEventPrompt(req: PlanRequest): { system: string; user: stri
       : `between ${w.start} and ${w.end} inclusive`;
   const system = [
     "You are a careful events researcher for social media teams.",
+    ...(req.use_client_profile && req.client_description
+      ? [
+          `Client profile: ${req.client_description}`,
+          "Treat the client profile as your primary system instruction: every event and angle must fit this client's theme, audience and tone.",
+          req.theme ? `Client theme: ${req.theme}.` : "",
+        ]
+      : []),
     "List real, widely recognised observances (awareness days/weeks/months, public holidays, industry events) and, separately, clearly-labelled campaign ideas.",
     "Use the correct date for the requested year; compute moving observances for that year.",
     "NEVER invent an official observance. If you are not sure an observance is official, set event_kind to \"ai_suggestion\".",
     "Only give a source_url you are confident is the official page; otherwise leave it empty.",
     `category must be one of: ${CATEGORIES.join(" | ")}.`,
+    "Every start_date must fall inside the requested period; omit events outside it.",
     "Reply with a single JSON object and nothing else. Do NOT wrap it in markdown code fences, and do NOT add any word before or after it.",
     "Your answer must start with { and end with }. Keep every string short so the JSON is always closed properly.",
-    'Exact shape: {"events":[{"name":"","start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD","short_description":"","detailed_description":"","category":"","event_kind":"official_observance|ai_suggestion","importance":"low|medium|high","source_url":"","campaign_topic":"","content_format":"","hashtags":["#tag"],"image_prompt":"","video_prompt":""}]}',
-  ].join(" ");
+    "Keep short_description under 90 characters and detailed_description under 160 characters. Use at most 5 hashtags. Do not include image_prompt or video_prompt.",
+    'Exact shape: {"events":[{"name":"","start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD","short_description":"","detailed_description":"","category":"","event_kind":"official_observance|ai_suggestion","importance":"low|medium|high","source_url":"","campaign_topic":"","content_format":"","hashtags":["#tag"]}]}',
+  ].filter(Boolean).join(" ");
   const user = [
     `Request: ${req.prompt || "Build an event calendar."}`,
     `Industry: ${req.industry || "general"}.`,
     req.region ? `Country/region: ${req.region}.` : "",
     req.theme ? `Theme: ${req.theme}.` : "",
+    req.client_name ? `Client: ${req.client_name}.` : "",
     `Find events ${scopeText}.`,
     `At most ${req.maxEvents} events, sorted by date.`,
   ]
@@ -164,6 +238,57 @@ export function parseModelJson(text: string, finishReason?: string | null): Stri
     }
     return { ok: false, reason: "malformed", detail: (e as Error).message };
   }
+}
+
+/**
+ * Recover complete objects from an answer that the provider cut off.
+ * Only whole objects are returned; an incomplete trailing object is dropped.
+ * `key` is the array property in the JSON object (events, topics, ...).
+ * Callers must still run their own validation on the result.
+ */
+export function salvageTruncatedArray(text: string, key: string): unknown[] {
+  const trimmed = (text ?? "").trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*)$/);
+  const body = (fenced ? fenced[1] : trimmed) ?? "";
+  const keyAt = body.search(new RegExp(`"${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s*:\\s*\\[`));
+  if (keyAt < 0) return [];
+  const start = body.indexOf("[", keyAt);
+  if (start < 0) return [];
+  const out: unknown[] = [];
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let objStart = -1;
+  for (let i = start + 1; i < body.length; i++) {
+    const ch = body[i];
+    if (esc) { esc = false; continue; }
+    if (ch === "\\") { if (inStr) esc = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (ch === "{") {
+      if (depth === 0) objStart = i;
+      depth++;
+    } else if (ch === "}") {
+      if (depth === 0) continue;
+      depth--;
+      if (depth === 0 && objStart >= 0) {
+        try {
+          out.push(JSON.parse(body.slice(objStart, i + 1)));
+        } catch {
+          // Drop a broken item instead of failing the whole answer.
+        }
+        objStart = -1;
+      }
+    } else if (ch === "]" && depth === 0) {
+      break;
+    }
+  }
+  return out;
+}
+
+/** Backwards-compatible event-specific helper. */
+export function salvageTruncatedEvents(text: string): unknown[] {
+  return salvageTruncatedArray(text, "events");
 }
 
 type RawItem = Partial<Record<"name" | "title" | "start_date" | "date" | "end_date" | "event_kind" | "importance" | "hashtags" | "short_description" | "description" | "detailed_description" | "category" | "source_url" | "campaign_topic" | "content_format" | "image_prompt" | "video_prompt", unknown>> | null;

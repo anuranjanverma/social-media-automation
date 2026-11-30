@@ -7,12 +7,13 @@ import { Button } from "@/components/ui/button";
 import { EventWorkspace } from "@/components/event-workspace";
 import { GenerateDialog } from "@/components/generate-dialog";
 import { ProposalReview } from "@/components/proposal-review";
+import { TopicReview } from "@/components/topic-review";
 import { EventFormDialog } from "@/components/event-form-dialog";
 import { todayIn, useRefresh } from "@/lib/hooks";
 import * as repo from "@/lib/repo";
 
 export const Route = createFileRoute("/_app/planner/$calendarId")({
-  validateSearch: (s) => z.object({ generate: z.boolean().optional(), date: z.string().optional() }).parse(s),
+  validateSearch: (s) => z.object({ generate: z.boolean().optional(), date: z.string().optional(), client: z.string().optional() }).parse(s),
   head: () => ({
     meta: [
       { title: "Calendar — SocialAI Studio Event Planner" },
@@ -29,8 +30,19 @@ function CalendarPage() {
   const search = Route.useSearch();
   const refresh = useRefresh();
   const { data: cal, isLoading } = useQuery({ queryKey: ["calendar", calendarId], queryFn: () => repo.getCalendar(calendarId) });
-  const { data: events } = useQuery({ queryKey: ["events", calendarId], queryFn: () => repo.listEvents(calendarId) });
+  const { data: events } = useQuery({
+    queryKey: ["events", calendarId],
+    // Client calendars are views over the Global Calendar; only standalone calendars own rows.
+    queryFn: () => (cal?.client_id ? repo.listClientCalendarEvents(calendarId) : repo.listEvents(calendarId)),
+    enabled: !!cal,
+  });
+  const { data: gcal } = useQuery({
+    queryKey: ["global-calendar"],
+    queryFn: repo.ensureGlobalCalendar,
+    enabled: !!cal && !cal.is_global && !!cal.client_id,
+  });
   const { data: run } = useQuery({ queryKey: ["run", calendarId], queryFn: () => repo.getPreviewRun(calendarId) });
+  const { data: topicRun } = useQuery({ queryKey: ["run-topics", calendarId], queryFn: () => repo.getPreviewRun(calendarId, "topics") });
   const [genOpen, setGenOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [wsKey, setWsKey] = useState(0);
@@ -47,6 +59,12 @@ function CalendarPage() {
   if (isLoading || !events) return <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div>;
   if (!cal) return <p>Calendar not found. <Link to="/planner" className="text-primary underline">Back to Event Planner</Link></p>;
 
+  const topicFirst = Boolean(topicRun && (!run || topicRun.created_at > run.created_at));
+  const eventReview = run && <ProposalReview key={run.id} run={run} calendar={cal} onDone={async () => { await refresh(); setWsKey((k) => k + 1); }} />;
+  const topicReview = topicRun && <TopicReview key={topicRun.id} run={topicRun} calendar={cal} onDone={async () => { await refresh(); }} />;
+  // Client calendars are filtered views; new events still go into the master calendar.
+  const eventCalendarId = cal.client_id ? gcal?.id ?? null : cal.id;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -56,17 +74,17 @@ function CalendarPage() {
           <p className="mt-1 text-muted-foreground">{[cal.industry || "General", cal.region, cal.theme].filter(Boolean).join(" · ")} · {events.length} event{events.length === 1 ? "" : "s"}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setAdding(true)}><Plus /> Add event</Button>
-          <Button variant="highlight" onClick={() => setGenOpen(true)}><Wand2 /> Ask AI for events</Button>
+          <Button variant="outline" onClick={() => setAdding(true)} disabled={!eventCalendarId}><Plus /> Add event</Button>
+          <Button variant="highlight" onClick={() => setGenOpen(true)}><Wand2 /> Ask AI</Button>
         </div>
       </div>
 
-      {run && <ProposalReview key={run.id} run={run} calendar={cal} onDone={async () => { await refresh(); setWsKey((k) => k + 1); }} />}
+      {topicFirst ? <>{topicReview}{eventReview}</> : <>{eventReview}{topicReview}</>}
 
-      <EventWorkspace key={`${cal.id}-${wsKey}-${focus ?? ""}`} calendar={cal} events={events} focusDate={focus} />
+      <EventWorkspace key={`${cal.id}-${wsKey}-${focus ?? ""}`} calendar={cal} events={events} focusDate={focus} globalCalendarId={gcal?.id} />
 
-      <GenerateDialog open={genOpen} onOpenChange={setGenOpen} calendar={cal} selectedDates={[]} onProposed={(d) => { refresh(); if (d) setFocus(undefined); }} />
-      <EventFormDialog open={adding} onOpenChange={setAdding} calendarId={cal.id} event={null} defaultDate={todayIn(cal.timezone)} onSaved={refresh} />
+      <GenerateDialog open={genOpen} onOpenChange={setGenOpen} calendar={cal} selectedDates={[]} initialClientId={search.client} onProposed={(d) => { refresh(); if (d) setFocus(undefined); }} />
+      <EventFormDialog open={adding} onOpenChange={setAdding} calendarId={eventCalendarId ?? cal.id} event={null} defaultDate={todayIn(cal.timezone)} onSaved={refresh} />
     </div>
   );
 }

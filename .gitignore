@@ -9,3 +9,15 @@ Frontend/data/legacy/*
 .nitro/
 .output/
 dist/
+
+# Local environment files (never commit)
+.env
+.env.*
+!.env.example
+
+# Local-only artifacts (not part of the app)
+/run_app.py
+/.ohmyagent/settings.json
+/.monkeycode/
+/*.xlsx
+/*.docx

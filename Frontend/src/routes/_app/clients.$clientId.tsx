@@ -4,7 +4,10 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { ArrowLeft, CalendarDays, Loader2, Plus, Trash2 } from "lucide-react";
 import { EmptyState } from "@/components/app-shell";
+import { ClientOAuth } from "@/components/client-oauth";
+import { ClientPosts } from "@/components/client-posts";
 import { EventWorkspace } from "@/components/event-workspace";
+import { IndustrySelect } from "@/components/industry-select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,6 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TIMEZONES } from "@/lib/dates";
 import { SCOPES, SCOPE_LABEL } from "@/lib/global-calendar";
+import { PLATFORM_LABEL } from "@/lib/platforms";
 import { useRefresh } from "@/lib/hooks";
 import * as repo from "@/lib/repo";
 
@@ -24,6 +28,7 @@ function ClientSchedulerPage() {
   const { clientId } = Route.useParams();
   const refresh = useRefresh();
   const { data: client } = useQuery({ queryKey: ["client", clientId], queryFn: () => repo.getClient(clientId) });
+  const { data: handles = [] } = useQuery({ queryKey: ["client-social-handles", clientId], queryFn: () => repo.listClientSocialHandles(clientId) });
   const { data: gcal } = useQuery({ queryKey: ["global-calendar"], queryFn: repo.ensureGlobalCalendar });
   const { data: calendars, isLoading } = useQuery({ queryKey: ["client-calendars", clientId], queryFn: () => repo.listCalendarsByClient(clientId) });
   const [calId, setCalId] = useState<string | null>(null);
@@ -33,6 +38,7 @@ function ClientSchedulerPage() {
 
   const activeCal = (calendars ?? []).find((c) => c.id === calId) ?? (calendars ?? [])[0] ?? null;
   const { data: events } = useQuery({ queryKey: ["client-events", activeCal?.id], queryFn: () => repo.listClientCalendarEvents(activeCal!.id), enabled: !!activeCal });
+  const { data: posts } = useQuery({ queryKey: ["client-posts", clientId], queryFn: () => repo.listClientPosts(clientId) });
 
   function openNew() {
     setF({ name: "", industry: client?.industry ?? "", region: "", theme: "", default_time: client?.default_time ?? "10:00", timezone: client?.timezone ?? "Asia/Kolkata", scope: client?.scope ?? "GLOBAL" });
@@ -57,9 +63,23 @@ function ClientSchedulerPage() {
           <Link to="/clients" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> All clients</Link>
           <h1 className="text-3xl font-semibold sm:text-4xl">{client.name}</h1>
           <p className="mt-1 text-muted-foreground">{[client.industry || "General", client.timezone].filter(Boolean).join(" · ")} · {(calendars ?? []).length} calendar{(calendars ?? []).length === 1 ? "" : "s"}</p>
+          {(client.theme || handles.length > 0) && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {client.theme && <span className="rounded-full bg-highlight/15 px-2.5 py-0.5 text-xs font-medium">Theme: {client.theme}</span>}
+              {handles.map((handle) => (
+                <span key={handle.id} className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium">
+                  {PLATFORM_LABEL[handle.platform] ?? handle.platform} · {handle.handle}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <Button variant="highlight" onClick={openNew}><Plus /> New calendar</Button>
       </div>
+
+      <ClientPosts clientId={clientId} />
+
+      <ClientOAuth client={client} />
 
       {(calendars ?? []).length === 0 ? (
         <EmptyState icon={CalendarDays} title="No calendars for this client" body="Create the client's first calendar, then add events and set posting times." action={<Button variant="highlight" onClick={openNew}><Plus /> New calendar</Button>} />
@@ -76,7 +96,7 @@ function ClientSchedulerPage() {
             <Button variant="outline" className="ml-auto text-destructive hover:text-destructive" disabled={!activeCal} onClick={() => setDel(activeCal)}><Trash2 /> Delete calendar</Button>
           </div>
 
-          {activeCal && events && <EventWorkspace key={activeCal.id} calendar={activeCal} events={events} globalCalendarId={gcal?.id} />}
+          {activeCal && events && <EventWorkspace key={activeCal.id} calendar={activeCal} events={events} posts={posts ?? []} globalCalendarId={gcal?.id} />}
           {activeCal && (
             <p className="text-xs text-muted-foreground">
               This calendar <strong>references</strong> the Global Calendar ({SCOPE_LABEL[activeCal.scope] ?? "Worldwide"} events). Event names and dates are shared — you set this client's own posting times, approvals and schedule.
@@ -93,7 +113,7 @@ function ClientSchedulerPage() {
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="cc-name">Name</Label><Input id="cc-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Q1 awareness calendar" /></div>
-            <div className="space-y-1.5"><Label htmlFor="cc-ind">Industry</Label><Input id="cc-ind" value={f.industry} onChange={(e) => setF({ ...f, industry: e.target.value })} placeholder="Healthcare" /></div>
+            <div className="space-y-1.5"><Label htmlFor="cc-ind">Industry</Label><IndustrySelect id="cc-ind" value={f.industry} onChange={(v) => setF({ ...f, industry: v })} /></div>
             <div className="space-y-1.5"><Label htmlFor="cc-reg">Country / region</Label><Input id="cc-reg" value={f.region} onChange={(e) => setF({ ...f, region: e.target.value })} placeholder="India" /></div>
             <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="cc-theme">Theme (optional)</Label><Input id="cc-theme" value={f.theme} onChange={(e) => setF({ ...f, theme: e.target.value })} placeholder="Preventive health" /></div>
             <div className="space-y-1.5">

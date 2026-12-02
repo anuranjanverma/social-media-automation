@@ -1,10 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Pencil } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ALL_CLIENTS } from "@/lib/client-view";
@@ -25,6 +28,16 @@ function parseTags(raw: string): string[] {
   }
 }
 
+type EditPost = {
+  post: repo.PostRow;
+  title: string;
+  description: string;
+  tags: string;
+  privacy: string;
+  scheduledAt: string;
+  videoFile: File | null;
+};
+
 export function PostsPage() {
   const qc = useQueryClient();
   const { data: posts = [] } = useQuery({ queryKey: ["posts"], queryFn: () => repo.listPosts() });
@@ -39,10 +52,58 @@ export function PostsPage() {
   const [privacy, setPrivacy] = useState("private");
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [editingPost, setEditingPost] = useState<EditPost | null>(null);
+  const [editingUploading, setEditingUploading] = useState(false);
   const selectedClient = clients.find((c) => c.id === clientFilter) ?? null;
   const visiblePosts = selectedClient ? posts.filter((p) => p.client_id === selectedClient.id) : posts;
   const isYouTube = platform === "youtube";
   const refresh = () => qc.invalidateQueries({ queryKey: ["posts"] });
+
+  const openEdit = (p: repo.PostRow) => {
+    const existingTags = parseTags(p.tags);
+    const fallbackTags = parseTags(p.hashtags);
+    setEditingPost({
+      post: p,
+      title: p.title || p.topic || "",
+      description: p.description || p.body || "",
+      tags: (existingTags.length ? existingTags : fallbackTags).join(", "),
+      privacy: p.privacy || "private",
+      scheduledAt: p.scheduled_at ? p.scheduled_at.slice(0, 16) : "",
+      videoFile: null,
+    });
+  };
+
+  const saveEdit = async () => {
+    const current = editingPost;
+    if (!current) return;
+    setEditingUploading(true);
+    try {
+      let mediaAssetId = current.post.media_asset_id;
+      if (current.videoFile) {
+        const asset = await repo.uploadMedia(current.videoFile);
+        mediaAssetId = asset.id;
+      }
+      const tagList = current.tags.split(",").map((t) => t.trim()).filter(Boolean);
+      await repo.savePost({
+        ...current.post,
+        platform: "youtube",
+        body: current.description,
+        title: current.title.trim(),
+        description: current.description,
+        tags: JSON.stringify(tagList),
+        privacy: current.privacy,
+        scheduled_at: current.scheduledAt || null,
+        media_asset_id: mediaAssetId,
+      });
+      setEditingPost(null);
+      toast.success("YouTube post updated");
+      refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not update the YouTube post.");
+    } finally {
+      setEditingUploading(false);
+    }
+  };
 
   const create = async (status: string) => {
     if (isYouTube) {
@@ -92,8 +153,16 @@ export function PostsPage() {
   };
 
   const setStatus = async (p: repo.PostRow, status: string) => {
-    if (status === "scheduled" && !p.scheduled_at) {
-      return void toast.error("Choose a scheduled date and time before scheduling.");
+    if (status === "scheduled") {
+      if (p.platform === "youtube" && !p.media_asset_id) {
+        return void toast.error("Attach a YouTube video before scheduling this post.");
+      }
+      if (p.platform === "youtube" && !p.title.trim()) {
+        return void toast.error("Add a YouTube title before scheduling this post.");
+      }
+      if (!p.scheduled_at) {
+        return void toast.error("Choose a scheduled date and time before scheduling.");
+      }
     }
     await repo.savePost({ ...p, status });
     refresh();
@@ -240,12 +309,137 @@ export function PostsPage() {
                 {p.status === "approved" && (
                   <Button size="sm" onClick={() => void setStatus(p, "scheduled")}>Mark scheduled</Button>
                 )}
+                {p.platform === "youtube" && p.status !== "published" && (
+                  <Button size="sm" variant="outline" onClick={() => openEdit(p)}>
+                    <Pencil /> Edit / attach video
+                  </Button>
+                )}
                 {p.status === "rejected" && <p className="text-xs text-muted-foreground">Rejected posts cannot be published automatically.</p>}
               </div>
             </li>
           );
         })}
       </ul>
+
+      <Dialog
+        open={!!editingPost}
+        onOpenChange={(open) => {
+          if (!open && !editingUploading) setEditingPost(null);
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Edit YouTube post</DialogTitle>
+            <DialogDescription>Attach or replace the video and update what will be sent to YouTube.</DialogDescription>
+          </DialogHeader>
+          {editingPost && (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-post-video">Video</Label>
+                <Input
+                  id="edit-post-video"
+                  type="file"
+                  accept="video/*,.mp4,.mov,.m4v,.webm,.avi,.mkv"
+                  aria-label="YouTube video file"
+                  onChange={(e) =>
+                    setEditingPost((current) => (current ? { ...current, videoFile: e.target.files?.[0] ?? null } : current))
+                  }
+                />
+                {editingPost.videoFile ? (
+                  <p className="text-xs text-muted-foreground">Selected: {editingPost.videoFile.name}</p>
+                ) : editingPost.post.media_asset_id ? (
+                  <video
+                    className="max-h-40 w-full rounded-xl bg-black"
+                    controls
+                    preload="metadata"
+                    src={repo.mediaUrl(editingPost.post.media_asset_id)}
+                  />
+                ) : (
+                  <p className="text-xs text-destructive">No video attached yet. Choose a file before scheduling.</p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-post-title">Title</Label>
+                <Input
+                  id="edit-post-title"
+                  aria-label="Edit YouTube title"
+                  value={editingPost.title}
+                  maxLength={100}
+                  onChange={(e) => setEditingPost((current) => (current ? { ...current, title: e.target.value } : current))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-post-description">Description</Label>
+                <Textarea
+                  id="edit-post-description"
+                  aria-label="Edit YouTube description"
+                  rows={4}
+                  maxLength={5000}
+                  value={editingPost.description}
+                  onChange={(e) =>
+                    setEditingPost((current) => (current ? { ...current, description: e.target.value } : current))
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-post-tags">Tags</Label>
+                <Input
+                  id="edit-post-tags"
+                  aria-label="Edit YouTube tags"
+                  value={editingPost.tags}
+                  placeholder="Tags, comma separated"
+                  onChange={(e) => setEditingPost((current) => (current ? { ...current, tags: e.target.value } : current))}
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="edit-post-scheduled">Scheduled date and time</Label>
+                  <Input
+                    id="edit-post-scheduled"
+                    type="datetime-local"
+                    aria-label="Edit scheduled date and time"
+                    value={editingPost.scheduledAt}
+                    onChange={(e) =>
+                      setEditingPost((current) => (current ? { ...current, scheduledAt: e.target.value } : current))
+                    }
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Privacy</Label>
+                  <Select
+                    value={editingPost.privacy}
+                    onValueChange={(value) =>
+                      setEditingPost((current) => (current ? { ...current, privacy: value } : current))
+                    }
+                  >
+                    <SelectTrigger aria-label="Edit privacy">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="private">Private</SelectItem>
+                      <SelectItem value="unlisted">Unlisted</SelectItem>
+                      <SelectItem value="public">Public</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              {editingPost.post.external_post_id && (
+                <p className="text-xs text-muted-foreground">
+                  This video is already on YouTube. Changes here update the app copy only.
+                </p>
+              )}
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setEditingPost(null)} disabled={editingUploading}>
+                  Cancel
+                </Button>
+                <Button onClick={() => void saveEdit()} disabled={editingUploading}>
+                  {editingUploading ? "Uploading…" : "Save changes"}
+                </Button>
+              </DialogFooter>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

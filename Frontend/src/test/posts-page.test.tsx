@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { PostsPage } from "@/routes/_app/posts";
 import type * as Repo from "@/lib/repo";
 
@@ -25,7 +26,7 @@ const clients = [
   { id: "cl2", name: "Beta" },
 ] as Repo.Client[];
 
-const post = (id: string, client_id: string, body: string): Repo.PostRow => ({
+const post = (id: string, client_id: string, body: string, overrides: Partial<Repo.PostRow> = {}): Repo.PostRow => ({
   id,
   body,
   platform: "instagram",
@@ -46,6 +47,7 @@ const post = (id: string, client_id: string, body: string): Repo.PostRow => ({
   title: "",
   description: "",
   tags: "[]",
+  ...overrides,
 });
 
 function renderPage() {
@@ -126,6 +128,81 @@ describe("PostsPage client filter", () => {
           title: "Launch video",
           media_asset_id: "media1",
           scheduled_at: "2026-12-03T10:00",
+        }),
+      ),
+    );
+  });
+
+  it("blocks scheduling a YouTube post without media", async () => {
+    mocks.listPosts.mockResolvedValue([
+      post("yt1", "cl1", "", { platform: "youtube", status: "approved", title: "Ready video", topic: "Ready video" }),
+    ]);
+    renderPage();
+
+    await screen.findByText("Ready video");
+    fireEvent.click(screen.getByRole("button", { name: "Mark scheduled" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Attach a YouTube video before scheduling this post."),
+    );
+    expect(mocks.savePost).not.toHaveBeenCalled();
+  });
+
+  it("attaches media to an AI-created YouTube post and schedules it", async () => {
+    let rows = [
+      post("ai1", "cl1", "AI caption", {
+        platform: "youtube",
+        status: "approved",
+        topic: "AI topic",
+        title: "",
+        media_asset_id: null,
+        scheduled_at: "2026-12-05T10:00",
+        hashtags: '["#ai"]',
+      }),
+    ];
+    mocks.listPosts.mockImplementation(async () => rows);
+    mocks.savePost.mockImplementation(async (p: Partial<Repo.PostRow> & { body: string }) => {
+      rows = rows.map((row) => (row.id === p.id ? ({ ...row, ...p } as Repo.PostRow) : row));
+    });
+    renderPage();
+
+    await screen.findByText("AI topic");
+    fireEvent.click(screen.getByRole("button", { name: "Edit / attach video" }));
+
+    const title = await screen.findByLabelText("Edit YouTube title");
+    expect(title).toHaveValue("AI topic");
+    fireEvent.change(screen.getByLabelText("YouTube video file"), {
+      target: { files: [new File(["video"], "clip.mp4", { type: "video/mp4" })] },
+    });
+    fireEvent.change(title, { target: { value: "AI topic video" } });
+    fireEvent.change(screen.getByLabelText("Edit scheduled date and time"), {
+      target: { value: "2026-12-06T09:30" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(mocks.uploadMedia).toHaveBeenCalledWith(expect.any(File)));
+    await waitFor(() =>
+      expect(mocks.savePost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "ai1",
+          platform: "youtube",
+          status: "approved",
+          title: "AI topic video",
+          media_asset_id: "media1",
+          scheduled_at: "2026-12-06T09:30",
+        }),
+      ),
+    );
+
+    await screen.findByText("AI topic video");
+    fireEvent.click(screen.getByRole("button", { name: "Mark scheduled" }));
+    await waitFor(() =>
+      expect(mocks.savePost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "ai1",
+          status: "scheduled",
+          title: "AI topic video",
+          media_asset_id: "media1",
         }),
       ),
     );

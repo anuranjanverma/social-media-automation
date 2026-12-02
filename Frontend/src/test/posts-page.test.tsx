@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   listPosts: vi.fn(),
   listClients: vi.fn(),
   savePost: vi.fn(),
+  uploadMedia: vi.fn(),
 }));
 
 vi.mock("@/lib/repo", async (importOriginal) => {
@@ -37,6 +38,14 @@ const post = (id: string, client_id: string, body: string): Repo.PostRow => ({
   pillar: "",
   content_format: "Post",
   hashtags: "[]",
+  media_asset_id: null,
+  external_post_id: null,
+  external_status: "",
+  external_checked_at: null,
+  privacy: "private",
+  title: "",
+  description: "",
+  tags: "[]",
 });
 
 function renderPage() {
@@ -59,6 +68,7 @@ describe("PostsPage client filter", () => {
     mocks.listClients.mockResolvedValue(clients);
     mocks.listPosts.mockResolvedValue([post("p1", "cl1", "Acme launch post"), post("p2", "cl2", "Beta launch post")]);
     mocks.savePost.mockResolvedValue(undefined);
+    mocks.uploadMedia.mockResolvedValue({ id: "media1", filename: "clip.mp4", mime: "video/mp4", bytes: 10, tags: "", folder: "", path: "videos/x.mp4", sha256: null });
   });
 
   it("shows only the selected client's posts", async () => {
@@ -86,6 +96,38 @@ describe("PostsPage client filter", () => {
 
     await waitFor(() =>
       expect(mocks.savePost).toHaveBeenCalledWith(expect.objectContaining({ body: "New Acme post", client_id: "cl1", status: "draft" })),
+    );
+  });
+
+  it("uploads a YouTube video and saves its media reference", async () => {
+    renderPage();
+    await screen.findByText("Acme launch post");
+
+    openWithKeyboard(screen.getByRole("combobox", { name: "Client view" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Acme" }));
+    await screen.findByText(/New posts are saved to this client/);
+
+    openWithKeyboard(screen.getByRole("combobox", { name: "Platform" }));
+    fireEvent.click(await screen.findByRole("option", { name: "YouTube" }));
+
+    fireEvent.change(screen.getByLabelText("YouTube video"), {
+      target: { files: [new File(["video"], "clip.mp4", { type: "video/mp4" })] },
+    });
+    fireEvent.change(screen.getByLabelText("YouTube title"), { target: { value: "Launch video" } });
+    fireEvent.change(screen.getByLabelText("Scheduled date and time"), { target: { value: "2026-12-03T10:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Schedule post" }));
+
+    await waitFor(() => expect(mocks.uploadMedia).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mocks.savePost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platform: "youtube",
+          status: "scheduled",
+          title: "Launch video",
+          media_asset_id: "media1",
+          scheduled_at: "2026-12-03T10:00",
+        }),
+      ),
     );
   });
 });

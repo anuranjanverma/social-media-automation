@@ -1,6 +1,6 @@
 // Data access for the local SQLite database (same SQL on both engines).
 import { all, run, tx, uid, nowIso, getDb, type Stmt } from "./db";
-import { backendFetch } from "./db/python";
+import { backendFetch, BACKEND_URL } from "./db/python";
 import type { Proposal, PlanRequest } from "./planner";
 import type { ContentPlanRequest, TopicProposal } from "./content-planner";
 import { builtinEventsFor, eventCode } from "./global-calendar";
@@ -968,9 +968,17 @@ export type PostRow = {
   pillar: string;
   content_format: string;
   hashtags: string;
+  media_asset_id: string | null;
+  external_post_id: string | null;
+  external_status: string;
+  external_checked_at: string | null;
+  privacy: string;
+  title: string;
+  description: string;
+  tags: string;
 };
 export type SocialAccount = { id: string; platform: string; display_name: string; handle: string; status: string; note: string };
-export type MediaAsset = { id: string; filename: string; mime: string; bytes: number; tags: string; folder: string };
+export type MediaAsset = { id: string; filename: string; mime: string; bytes: number; tags: string; folder: string; path: string; sha256: string | null };
 export type BrandVoice = { id: string; name: string; industry: string; audience: string; tone: string; language: string; guidelines: string };
 export type AutomationRule = { id: string; name: string; enabled: number; schedule: string; action: string; last_run_at: string | null; last_status: string | null; last_message: string | null };
 
@@ -995,9 +1003,9 @@ export const listClientPosts = (clientId: string) =>
 export async function savePost(p: Partial<PostRow> & { body: string }) {
   const id = p.id ?? uid();
   await run(
-    `INSERT INTO posts(id,campaign_id,client_id,platform,body,hashtags,status,scheduled_at,topic,pillar,content_format,fail_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-     ON CONFLICT(id) DO UPDATE SET body=excluded.body, platform=excluded.platform, hashtags=excluded.hashtags, status=excluded.status, scheduled_at=excluded.scheduled_at, campaign_id=excluded.campaign_id, client_id=excluded.client_id, topic=excluded.topic, pillar=excluded.pillar, content_format=excluded.content_format, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-    [id, p.campaign_id ?? null, p.client_id ?? null, p.platform ?? "", p.body, p.hashtags ?? "", p.status ?? "draft", p.scheduled_at ?? null, p.topic ?? "", p.pillar ?? "", p.content_format ?? "", p.fail_reason ?? null],
+    `INSERT INTO posts(id,campaign_id,client_id,platform,body,hashtags,status,scheduled_at,topic,pillar,content_format,fail_reason,title,description,tags,privacy,media_asset_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET body=excluded.body, platform=excluded.platform, hashtags=excluded.hashtags, status=excluded.status, scheduled_at=excluded.scheduled_at, campaign_id=excluded.campaign_id, client_id=excluded.client_id, topic=excluded.topic, pillar=excluded.pillar, content_format=excluded.content_format, title=excluded.title, description=excluded.description, tags=excluded.tags, privacy=excluded.privacy, media_asset_id=excluded.media_asset_id, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+    [id, p.campaign_id ?? null, p.client_id ?? null, p.platform ?? "", p.body, p.hashtags ?? "", p.status ?? "draft", p.scheduled_at ?? null, p.topic ?? "", p.pillar ?? "", p.content_format ?? "", p.fail_reason ?? null, p.title ?? "", p.description ?? "", p.tags ?? "[]", p.privacy ?? "private", p.media_asset_id ?? null],
   );
   await logActivity("post.save", `Post ${id.slice(0, 8)} saved as ${p.status ?? "draft"}`);
   return id;
@@ -1015,12 +1023,24 @@ export async function saveAccount(a: Partial<SocialAccount> & { platform: string
 }
 
 export const listMedia = () => all<MediaAsset>("SELECT * FROM media_assets ORDER BY created_at DESC");
-export async function addMediaMeta(filename: string, mime: string, bytes: number) {
+export async function addMediaMeta(filename: string, mime: string, bytes: number, path = "") {
   const id = uid();
-  await run("INSERT INTO media_assets(id,filename,mime,bytes) VALUES (?,?,?,?)", [id, filename, mime, bytes]);
+  await run("INSERT INTO media_assets(id,filename,mime,bytes,path) VALUES (?,?,?,?,?)", [id, filename, mime, bytes, path]);
   await logActivity("media.add", `Recorded ${filename} (${bytes} bytes)`);
   return id;
 }
+
+/** Upload a local video to the Python backend, which stores it under the app data folder. */
+export async function uploadMedia(file: File): Promise<MediaAsset> {
+  const res = await backendFetch(`/api/media/upload?filename=${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    body: file as unknown as BodyInit,
+    headers: { "Content-Type": file.type || "application/octet-stream" },
+  });
+  return ((await res.json()) as { asset: MediaAsset }).asset;
+}
+
+export const mediaUrl = (id: string) => `${BACKEND_URL}/api/media/${encodeURIComponent(id)}`;
 
 export const listBrandVoices = () => all<BrandVoice>("SELECT * FROM brand_voices ORDER BY name");
 export async function saveBrandVoice(b: Partial<BrandVoice> & { name: string }) {

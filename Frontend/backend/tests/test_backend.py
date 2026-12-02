@@ -62,6 +62,7 @@ class BackendTest(unittest.TestCase):
             "001_init", "002_content", "003_provider_comments", "004_clients",
             "005_client_calendars", "006_global_calendar", "007_client_event_ownership",
             "008_topic_calendar", "009_client_social_handles", "010_social_oauth",
+            "011_youtube_publishing",
         ))
         self.assertTrue(h["worker"]["running"])
 
@@ -112,6 +113,22 @@ class BackendTest(unittest.TestCase):
 
     def test_restore_rejects_non_sqlite(self):
         code, _ = call("/api/backup/restore", token=self.token, raw=b"not a db" * 10, ctype="application/octet-stream")
+        self.assertEqual(code, 400)
+
+    def test_media_upload_is_stored_and_served_safely(self):
+        payload = b"\x00\x00\x00\x18ftypmp42fake-video"
+        code, r = call("/api/media/upload?filename=clip.mp4", token=self.token, raw=payload, ctype="video/mp4")
+        self.assertEqual(code, 200)
+        asset = r["asset"]
+        stored = config.MEDIA_DIR / asset["path"]
+        self.assertTrue(stored.is_file())
+        self.assertEqual(stored.read_bytes(), payload)
+        code, served = call(f"/api/media/{asset['id']}")
+        self.assertEqual(code, 200)
+        self.assertEqual(served, payload)
+        code, _ = call("/api/media/upload?filename=../evil.mp4", token=self.token, raw=payload, ctype="video/mp4")
+        self.assertEqual(code, 400)
+        code, _ = call("/api/media/upload?filename=notes.txt", token=self.token, raw=b"hello", ctype="text/plain")
         self.assertEqual(code, 400)
 
     def test_oauth_app_secret_stays_out_of_the_database_and_api(self):

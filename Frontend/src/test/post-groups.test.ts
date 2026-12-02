@@ -15,6 +15,14 @@ const row = (id: string, topic: string, scheduled_at: string | null): PostRow =>
   pillar: "",
   content_format: "",
   hashtags: "[]",
+  media_asset_id: null,
+  external_post_id: null,
+  external_status: "",
+  external_checked_at: null,
+  privacy: "private",
+  title: "",
+  description: "",
+  tags: "[]",
 });
 
 describe("groupPostsByTopic", () => {

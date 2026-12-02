@@ -141,6 +141,46 @@ describe("local SQLite schema", () => {
     expect(sqlAll<{ kind: string }>(db, "SELECT kind FROM event_generation_runs WHERE id = 'r2'")[0]?.kind).toBe("topics");
   });
 
+  it("stores YouTube publishing fields and audit attempts", async () => {
+    const db = await freshDb();
+    db.run("INSERT INTO media_assets(id, filename, mime, bytes, path) VALUES ('m1','clip.mp4','video/mp4',10,'videos/clip.mp4')");
+    db.run(
+      "INSERT INTO posts(id, platform, body, status, scheduled_at, media_asset_id, title, description, tags, privacy) " +
+        "VALUES ('p1','youtube','Caption','scheduled','2027-02-01T10:00','m1','Launch','Details','[\"health\"]','unlisted')",
+    );
+    const post = sqlAll<{
+      media_asset_id: string;
+      title: string;
+      description: string;
+      tags: string;
+      privacy: string;
+      external_post_id: string | null;
+    }>(db, "SELECT media_asset_id, title, description, tags, privacy, external_post_id FROM posts WHERE id = 'p1'");
+    expect(post[0]).toEqual({
+      media_asset_id: "m1",
+      title: "Launch",
+      description: "Details",
+      tags: '["health"]',
+      privacy: "unlisted",
+      external_post_id: null,
+    });
+    db.run("INSERT INTO publish_attempts(id, post_id, status, error_kind, error_message) VALUES ('a1','p1','failed','quota','Quota exhausted')");
+    const attempt = sqlAll<{ error_kind: string; error_message: string }>(db, "SELECT error_kind, error_message FROM publish_attempts WHERE id = 'a1'");
+    expect(attempt[0]).toEqual({ error_kind: "quota", error_message: "Quota exhausted" });
+    sqlRun(db, "DELETE FROM posts WHERE id = 'p1'");
+    expect(sqlAll(db, "SELECT * FROM publish_attempts").length).toBe(0);
+  });
+
+  it("defaults YouTube publishing fields on existing posts", async () => {
+    const db = await freshDb();
+    db.run("INSERT INTO posts(id, body) VALUES ('p1','Hello')");
+    const post = sqlAll<{ media_asset_id: string | null; privacy: string; title: string; tags: string; external_status: string }>(
+      db,
+      "SELECT media_asset_id, privacy, title, tags, external_status FROM posts WHERE id = 'p1'",
+    );
+    expect(post[0]).toEqual({ media_asset_id: null, privacy: "private", title: "", tags: "[]", external_status: "" });
+  });
+
   it("stores a client theme and social handles, and removes handles with the client", async () => {
     const db = await freshDb();
     db.run("INSERT INTO clients(id, name, theme) VALUES ('cl1','Acme','Preventive health')");

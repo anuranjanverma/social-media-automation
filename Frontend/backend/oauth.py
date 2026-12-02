@@ -683,6 +683,50 @@ def refresh(conn, connection_id: str) -> dict:
     return {"ok": True, "expires_at": new_token.get("expires_at")}
 
 
+def _token_expiring(token: dict, skew_seconds: int = 120) -> bool:
+    raw = str(token.get("expires_at") or "")
+    if not raw:
+        return False
+    try:
+        expires = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return expires <= datetime.now(timezone.utc) + timedelta(seconds=skew_seconds)
+
+
+def valid_youtube_access(conn, connection_id: str) -> dict:
+    """Return a currently valid YouTube access token and channel id.
+
+    Refreshes an expiring token through the normal OAuth session, and resolves the
+    channel id once if the connection metadata does not have it yet. Tokens stay in
+    the encrypted store and are never written to SQLite or logs.
+    """
+    connection = _connection_row(conn, connection_id)
+    if str(connection.get("platform") or "") != "youtube":
+        raise OAuthError("That connection is not a YouTube connection.")
+    token = _load_token(connection_id)
+    if _token_expiring(token):
+        try:
+            refresh(conn, connection_id)
+        except OAuthError as e:
+            raise OAuthError(f"YouTube access could not be refreshed: {e}") from None
+        token = _load_token(connection_id)
+        connection = _connection_row(conn, connection_id)
+    access_token = str(token.get("access_token") or "").strip()
+    if not access_token:
+        raise OAuthError("YouTube access is missing. Reconnect the account.")
+    channel_id = str(connection.get("external_id") or "").strip()
+    if not channel_id:
+        profile = fetch_profile("youtube", access_token)
+        channel_id = str(profile.get("external_id") or "").strip()
+        if channel_id:
+            _mark_connected(conn, connection_id, "youtube", token, profile)
+    if not channel_id:
+        raise OAuthError("This YouTube connection has no channel. Reconnect the account and choose a channel.")
+    return {"access_token": access_token, "channel_id": channel_id}
+
+
+
 def test_connection(conn, connection_id: str) -> dict:
     connection = _connection_row(conn, connection_id)
     platform = str(connection["platform"])

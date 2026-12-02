@@ -1,18 +1,19 @@
 """Local HTTP API on 127.0.0.1 only. Run with: python -m backend.server"""
 import json
+import hashlib
 import logging
 import re
 import secrets as pysecrets
 import sys
 import tempfile
 import threading
-import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse, urlsplit
+from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
-from . import VERSION, ai, config, db, oauth, secrets_store
+from . import VERSION, ai, config, db, oauth, secrets_store, youtube
 
 log = logging.getLogger("socialai.backend")
 TOKEN = pysecrets.token_urlsafe(32)
@@ -183,6 +184,32 @@ class Handler(BaseHTTPRequestHandler):
                 ctype="text/html; charset=utf-8",
                 headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"},
             )
+        if path.startswith("/api/media/"):
+            # Media elements cannot attach the session header. Only known ids from the
+            # local database are served, and the stored path is confined to MEDIA_DIR.
+            if not self._guard(need_token=False):
+                return
+            media_id = path[len("/api/media/"):].strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", media_id):
+                return self._err(404, "Not found.")
+            with db._lock:
+                row = CONN.execute("SELECT filename, mime, path FROM media_assets WHERE id = ?", (media_id,)).fetchone()
+            if not row:
+                return self._err(404, "Not found.")
+            try:
+                file_path = youtube.media_path(row["path"])
+            except youtube.PublishError:
+                return self._err(404, "Media file is missing.")
+            return self._send(
+                200,
+                None,
+                raw=file_path.read_bytes(),
+                ctype=row["mime"] or "application/octet-stream",
+                headers={
+                    "Content-Disposition": f"inline; filename*=UTF-8''{quote(row['filename'] or 'media')}",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
         if not self._guard():
             return
         if path == "/api/backup/download":
@@ -233,6 +260,37 @@ class Handler(BaseHTTPRequestHandler):
                 # The backup has no encrypted tokens; never show stale "connected".
                 oauth.reconcile_connections(CONN)
                 return self._send(200, {"ok": True, "safety_backup": str(safety)})
+            if path == "/api/media/upload":
+                filename = (parse_qs(urlparse(self.path).query).get("filename") or [""])[0]
+                mime = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                data = self._body()
+                media_id, relative = youtube.store_video(filename, mime, data)
+                digest = hashlib.sha256(data).hexdigest()
+                try:
+                    with db._lock:
+                        CONN.execute(
+                            "INSERT INTO media_assets(id, filename, mime, bytes, sha256, path) VALUES (?,?,?,?,?,?)",
+                            (media_id, Path(filename).name, mime, len(data), digest, relative),
+                        )
+                except Exception:
+                    youtube.media_path(relative).unlink(missing_ok=True)
+                    raise
+                return self._send(
+                    200,
+                    {
+                        "ok": True,
+                        "asset": {
+                            "id": media_id,
+                            "filename": Path(filename).name,
+                            "mime": mime,
+                            "bytes": len(data),
+                            "tags": "",
+                            "folder": "",
+                            "path": relative,
+                            "sha256": digest,
+                        },
+                    },
+                )
             if path == "/api/secrets":
                 d = self._json()
                 pid, key = str(d["provider_id"]), str(d.get("api_key") or "").strip()
@@ -290,6 +348,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": str(e), "kind": e.kind, "status": e.status})
         except PermissionError as e:
             return self._err(403, str(e))
+        except youtube.PublishError as e:
+            return self._err(400, e.message)
         except oauth.OAuthError as e:
             return self._err(400, str(e))
         except __import__("sqlite3").IntegrityError as e:
@@ -302,23 +362,342 @@ class Handler(BaseHTTPRequestHandler):
         return self._err(404, "Not found.")
 
 
-def process_due_posts():
-    """Mark due scheduled posts failed unless a real platform adapter is configured.
-    Never pretends a post was published."""
+def _record_publish_attempt(
+    conn,
+    post_id: str,
+    kind: str,
+    status: str,
+    *,
+    error_kind: str | None = None,
+    error_message: str | None = None,
+    http_status: int | None = None,
+    external_id: str | None = None,
+) -> str:
+    """Record one upload/status-sync attempt. Never stores tokens or headers."""
+    attempt_id = uuid.uuid4().hex
     with db._lock:
-        rows = CONN.execute(
-            "SELECT p.id, p.platform, c.status AS connection_status "
-            "FROM posts p LEFT JOIN social_connections c "
-            "  ON c.client_id = p.client_id AND c.platform = p.platform "
-            "WHERE p.status = 'scheduled' AND p.scheduled_at IS NOT NULL AND p.scheduled_at <= ?",
+        row = conn.execute(
+            "SELECT COALESCE(MAX(attempt_no), 0) AS n FROM publish_attempts WHERE post_id = ?",
+            (post_id,),
+        ).fetchone()
+        attempt_no = int(row["n"] or 0) + 1
+        conn.execute(
+            "INSERT INTO publish_attempts(id, post_id, kind, attempt_no, status, error_kind, error_message, http_status, external_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                attempt_id,
+                post_id,
+                kind,
+                attempt_no,
+                status,
+                error_kind,
+                (error_message or "")[:1000] or None,
+                http_status,
+                external_id,
+            ),
+        )
+    return attempt_id
+
+
+def _finish_publish_attempt(
+    conn,
+    attempt_id: str,
+    status: str,
+    *,
+    error_kind: str | None = None,
+    error_message: str | None = None,
+    http_status: int | None = None,
+    external_id: str | None = None,
+) -> None:
+    with db._lock:
+        conn.execute(
+            "UPDATE publish_attempts SET status = ?, error_kind = ?, error_message = ?, http_status = ?, external_id = ? "
+            "WHERE id = ?",
+            (
+                status,
+                error_kind,
+                (error_message or "")[:1000] or None,
+                http_status,
+                external_id,
+                attempt_id,
+            ),
+        )
+
+
+def _mark_youtube_failed(
+    conn,
+    post_id: str,
+    failure: youtube.PublishError,
+    attempt_id: str | None = None,
+    kind: str = "upload",
+) -> None:
+    # Transient failures keep the post scheduled so the next worker pass retries.
+    # Auth, quota, and permanent failures need a person to fix something.
+    transient = failure.kind == "transient"
+    with db._lock:
+        conn.execute(
+            "UPDATE posts SET status = ?, fail_reason = ?, external_status = ?, external_checked_at = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'scheduled'",
+            (
+                "scheduled" if transient else "failed",
+                failure.message,
+                "retrying" if transient else "failed",
+                now_iso(),
+                now_iso(),
+                post_id,
+            ),
+        )
+    if attempt_id:
+        _finish_publish_attempt(
+            conn,
+            attempt_id,
+            "failed",
+            error_kind=failure.kind,
+            error_message=failure.message,
+            http_status=failure.http_status,
+        )
+    else:
+        _record_publish_attempt(
+            conn,
+            post_id,
+            kind,
+            "failed",
+            error_kind=failure.kind,
+            error_message=failure.message,
+            http_status=failure.http_status,
+        )
+
+
+def _mark_youtube_failed_message(
+    conn,
+    post_id: str,
+    kind: str,
+    message: str,
+    attempt_id: str | None = None,
+    attempt_kind: str = "upload",
+) -> None:
+    _mark_youtube_failed(conn, post_id, youtube.PublishError(kind, message), attempt_id, attempt_kind)
+
+
+def _parse_tags(raw) -> list[str]:
+    if isinstance(raw, list):
+        return [str(v) for v in raw]
+    try:
+        value = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if isinstance(value, list):
+        return [str(v) for v in value]
+    return []
+
+
+def _recently_checked(value: str | None, now: datetime, seconds: int) -> bool:
+    if not value:
+        return False
+    try:
+        checked = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (now - checked).total_seconds() < seconds
+
+
+def _upload_youtube_post(conn, post: dict, scheduled: datetime, current: datetime) -> None:
+    post_id = post["id"]
+    if not post.get("connection_id") or post.get("connection_status") != "connected":
+        _mark_youtube_failed_message(
+            conn,
+            post_id,
+            "auth",
+            "No connected YouTube account for this client. Connect the channel, then reschedule the post.",
+        )
+        return
+    try:
+        video_path = youtube.media_path(post.get("media_path"))
+    except youtube.PublishError as e:
+        _mark_youtube_failed(conn, post_id, e)
+        return
+    tags = _parse_tags(post.get("tags")) or _parse_tags(post.get("hashtags"))
+    title = str(post.get("title") or post.get("topic") or "")
+    description = str(post.get("description") or post.get("body") or "")
+    privacy = str(post.get("privacy") or "private")
+    publish_at = youtube.native_schedule_time(scheduled, current)
+    try:
+        access = oauth.valid_youtube_access(conn, str(post["connection_id"]))
+    except oauth.OAuthError as e:
+        _mark_youtube_failed_message(conn, post_id, "auth", str(e))
+        return
+    try:
+        youtube.validate_metadata(title, description, tags, privacy)
+    except youtube.PublishError as e:
+        _mark_youtube_failed(conn, post_id, e)
+        return
+
+    attempt_id = _record_publish_attempt(conn, post_id, "upload", "started")
+    try:
+        result = youtube.upload_video(
+            access["access_token"],
+            video_path,
+            access["channel_id"],
+            title,
+            description,
+            tags,
+            privacy,
+            publish_at,
+        )
+    except youtube.PublishError as e:
+        _mark_youtube_failed(conn, post_id, e, attempt_id)
+        return
+    except Exception:  # noqa: BLE001 - never surface raw provider/token details
+        log.exception("YouTube upload failed for post %s", post_id)
+        _mark_youtube_failed(
+            conn,
+            post_id,
+            youtube.PublishError("transient", "YouTube upload failed unexpectedly. This will be retried."),
+            attempt_id,
+        )
+        return
+
+    external_status = "native_scheduled" if publish_at else "uploaded"
+    with db._lock:
+        changed = conn.execute(
+            "UPDATE posts SET external_post_id = ?, external_status = ?, external_checked_at = ?, "
+            "fail_reason = NULL, privacy = ?, updated_at = ? WHERE id = ? AND external_post_id IS NULL",
+            (result["video_id"], external_status, now_iso(), privacy, now_iso(), post_id),
+        ).rowcount
+    _finish_publish_attempt(
+        conn,
+        attempt_id,
+        "scheduled" if publish_at else "uploaded",
+        external_id=result["video_id"],
+    )
+    if changed:
+        log.info(
+            "YouTube video %s stored for post %s (%s)",
+            result["video_id"],
+            post_id,
+            "native schedule" if publish_at else "immediate upload",
+        )
+
+
+def _sync_youtube_status(conn, post: dict, scheduled: datetime, current: datetime) -> None:
+    post_id = post["id"]
+    try:
+        access = oauth.valid_youtube_access(conn, str(post["connection_id"]))
+    except oauth.OAuthError as e:
+        _mark_youtube_failed_message(conn, post_id, "auth", str(e), attempt_kind="status_sync")
+        return
+    try:
+        status = youtube.fetch_video_status(access["access_token"], str(post["external_post_id"]))
+    except youtube.PublishError as e:
+        _mark_youtube_failed(conn, post_id, e, kind="status_sync")
+        return
+    except Exception:  # noqa: BLE001
+        log.exception("YouTube status read failed for post %s", post_id)
+        _mark_youtube_failed(
+            conn,
+            post_id,
+            youtube.PublishError("transient", "Could not read the YouTube video status. This will be retried."),
+            kind="status_sync",
+        )
+        return
+
+    failure = status.get("failure_reason") or status.get("rejection_reason")
+    upload_status = status.get("upload_status") or ""
+    processing_status = status.get("processing_status") or ""
+    if failure or upload_status in {"failed", "rejected", "deleted"}:
+        reason = failure or f"YouTube reported the video as {upload_status}."
+        _mark_youtube_failed(conn, post_id, youtube.PublishError("permanent", reason), kind="status_sync")
+        return
+
+    processed = upload_status == "processed" or processing_status == "succeeded"
+    if processed and post.get("external_status") == "native_scheduled" and scheduled > current:
+        with db._lock:
+            conn.execute(
+                "UPDATE posts SET external_status = 'processed', external_checked_at = ?, fail_reason = NULL, updated_at = ? "
+                "WHERE id = ? AND status = 'scheduled'",
+                (now_iso(), now_iso(), post_id),
+            )
+        return
+    if processed:
+        with db._lock:
+            conn.execute(
+                "UPDATE posts SET status = 'published', published_at = ?, external_status = 'processed', "
+                "external_checked_at = ?, fail_reason = NULL, updated_at = ? WHERE id = ? AND status = 'scheduled'",
+                (now_iso(), now_iso(), now_iso(), post_id),
+            )
+        _record_publish_attempt(conn, post_id, "status_sync", "published", external_id=post.get("external_post_id"))
+        log.info("YouTube video %s published for post %s", post.get("external_post_id"), post_id)
+        return
+    with db._lock:
+        conn.execute(
+            "UPDATE posts SET external_status = ?, external_checked_at = ?, fail_reason = NULL, updated_at = ? "
+            "WHERE id = ? AND status = 'scheduled'",
+            (upload_status or processing_status or "processing", now_iso(), now_iso(), post_id),
+        )
+
+
+def process_due_posts(conn=None):
+    """Upload YouTube posts once and sync their status. Other platforms still fail
+    honestly because their adapters are not enabled."""
+    c = conn or CONN
+    if c is None:
+        return
+    current = datetime.now(timezone.utc)
+    with db._lock:
+        rows = c.execute(
+            "SELECT p.*, cl.timezone AS client_timezone, "
+            "       sc.id AS connection_id, sc.status AS connection_status, ma.path AS media_path "
+            "FROM posts p "
+            "LEFT JOIN clients cl ON cl.id = p.client_id "
+            "LEFT JOIN social_connections sc ON sc.client_id = p.client_id AND sc.platform = 'youtube' "
+            "LEFT JOIN media_assets ma ON ma.id = p.media_asset_id "
+            "WHERE p.platform = 'youtube' AND p.status = 'scheduled' "
+            "ORDER BY p.scheduled_at",
+        ).fetchall()
+    for raw in rows:
+        post = dict(raw)
+        try:
+            scheduled = youtube.scheduled_utc(post.get("scheduled_at"), post.get("client_timezone"))
+        except youtube.PublishError as e:
+            _mark_youtube_failed(c, post["id"], e)
+            continue
+        if post.get("external_post_id"):
+            interval = 300 if scheduled > current and post.get("external_status") == "native_scheduled" else 60
+            if _recently_checked(post.get("external_checked_at"), current, interval):
+                continue
+            if post.get("external_status") == "processed" and scheduled > current:
+                continue
+            if not post.get("connection_id") or post.get("connection_status") != "connected":
+                _mark_youtube_failed_message(
+                    c,
+                    post["id"],
+                    "auth",
+                    "The YouTube connection for this client is not connected. Reconnect the channel.",
+                    attempt_kind="status_sync",
+                )
+                continue
+            _sync_youtube_status(c, post, scheduled, current)
+        else:
+            if post.get("external_status") == "retrying" and _recently_checked(post.get("external_checked_at"), current, 60):
+                continue
+            _upload_youtube_post(c, post, scheduled, current)
+
+    # Other platforms have no real adapter. Do not pretend they published.
+    with db._lock:
+        due = c.execute(
+            "SELECT p.id, p.platform, sc.status AS connection_status "
+            "FROM posts p LEFT JOIN social_connections sc "
+            "  ON sc.client_id = p.client_id AND sc.platform = p.platform "
+            "WHERE p.status = 'scheduled' AND p.platform <> 'youtube' "
+            "AND p.scheduled_at IS NOT NULL AND p.scheduled_at <= ?",
             (now_iso(),),
         ).fetchall()
-        for r in rows:
+        for r in due:
             if r["connection_status"] == "connected":
                 reason = f"OAuth for {r['platform'] or 'this platform'} is connected, but automatic publishing is not enabled yet."
             else:
                 reason = f"No OAuth connection for {r['platform'] or 'this platform'}. Connect the client's account before this post can publish."
-            CONN.execute(
+            c.execute(
                 "UPDATE posts SET status='failed', fail_reason=?, updated_at=? WHERE id=?",
                 (reason, now_iso(), r["id"]),
             )
@@ -376,6 +755,11 @@ def serve():
     stale = oauth.reconcile_connections(CONN)
     if stale:
         log.warning("marked %s OAuth connection(s) as needing reconnection (tokens absent)", stale)
+    # Startup catch-up: a post scheduled while the app was closed must still upload.
+    try:
+        process_due_posts()
+    except Exception:  # noqa: BLE001
+        log.exception("startup publishing pass failed")
     stop = threading.Event()
     threading.Thread(target=worker_loop, args=(stop,), daemon=True).start()
     httpd = ThreadingHTTPServer((config.HOST, config.PORT), Handler)

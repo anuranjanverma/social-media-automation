@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarCheck, CalendarDays, Clock, Download, FileSpreadsheet, LayoutGrid, MousePointerClick, Pencil, Plus, RotateCcw, Trash2, Undo2, X } from "lucide-react";
+import { CalendarCheck, CalendarDays, Clock, Download, FilePlus, FileSpreadsheet, LayoutGrid, MousePointerClick, Pencil, Plus, RotateCcw, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -234,6 +234,37 @@ export function EventWorkspace({
     refresh();
   }
 
+  async function createDraftPost(e: repo.EventRow) {
+    const platform = String(parseList(e.platforms)[0] ?? allowedPlatforms?.[0] ?? "");
+    const body = e.short_description || e.detailed_description || e.name;
+    try {
+      await repo.savePost({
+        body,
+        platform,
+        status: "draft",
+        client_id: calendar?.client_id ?? e.client_id ?? null,
+        scheduled_at: e.start_date
+          ? `${e.start_date}T${effectiveTime(e, { default_time: e.default_time ?? "10:00" })}`
+          : null,
+        topic: e.name,
+        pillar: e.campaign_topic || e.category || "",
+        content_format: e.content_format || "",
+        hashtags: e.hashtags || "[]",
+        title: e.name,
+        description: "",
+        tags: "[]",
+        privacy: "private",
+        media_asset_id: null,
+      });
+      toast.success(`Draft post created for “${e.name}”`, {
+        description: "Open Posts & Approvals to attach a video and schedule it.",
+      });
+      refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not create the draft post.");
+    }
+  }
+
   const timeCell = (e: repo.EventRow) => (
     <div className="flex items-center gap-1.5">
       <Input
@@ -276,8 +307,18 @@ export function EventWorkspace({
           {!calendar && e.calendar_name && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px]">{e.calendar_name}</span>}
         </div>
         <p className="mt-2 text-[11px] text-muted-foreground">Platforms: {platforms.length ? platformSummary(platforms) : "none chosen yet"}</p>
-        <div className="mt-auto flex items-center gap-1 pt-3">
+        <div className="mt-auto flex flex-wrap items-center gap-1 pt-3">
           {timeCell(e)}
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-8 px-2 text-xs"
+            aria-label="Create draft post"
+            title={`Create draft post from ${e.name}`}
+            onClick={() => void createDraftPost(e)}
+          >
+            <FilePlus /> Create draft post
+          </Button>
           {reference && !e.client_id ? (
             <>
               <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">From Global Calendar</span>
@@ -600,6 +641,9 @@ export function EventWorkspace({
                 <div className="mt-2 flex flex-wrap gap-1.5"><StatusBadge status={e.approval_status} /><StatusBadge status={e.publish_status} /></div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   {timeCell(e)}
+                  <Button size="sm" variant="outline" aria-label="Create draft post" title={`Create draft post from ${e.name}`} onClick={() => void createDraftPost(e)}>
+                    <FilePlus /> Create draft post
+                  </Button>
                   {e.approval_status !== "approved" && <Button size="sm" variant="success" onClick={async () => { await repo.approveEvents([e.id], writeCal); refresh(); }}>Approve</Button>}
                   {!reference && <Button size="sm" variant="outline" onClick={() => setEditing(e)}><Pencil /> Edit</Button>}
                 </div>

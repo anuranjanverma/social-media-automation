@@ -65,11 +65,35 @@ const event: Repo.EventRow = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 
-function renderWorkspace() {
+const post: Repo.PostRow = {
+  id: "p1",
+  body: "A calm holiday caption",
+  platform: "instagram",
+  status: "draft",
+  scheduled_at: "2026-12-01T10:00",
+  fail_reason: null,
+  campaign_id: null,
+  client_id: null,
+  topic: "Holiday post",
+  pillar: "",
+  content_format: "Post",
+  hashtags: "[]",
+  media_asset_id: null,
+  media_required: 0,
+  external_post_id: null,
+  external_status: "",
+  external_checked_at: null,
+  privacy: "private",
+  title: "",
+  description: "",
+  tags: "[]",
+};
+
+function renderWorkspace(posts: Repo.PostRow[] = []) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
-      <EventWorkspace calendar={calendar} events={[event]} />
+      <EventWorkspace calendar={calendar} events={[event]} posts={posts} />
     </QueryClientProvider>,
   );
 }
@@ -107,5 +131,15 @@ describe("EventWorkspace draft posts", () => {
         }),
       ),
     );
+  });
+
+  it("opens the post editor from list view", async () => {
+    renderWorkspace([post]);
+
+    openWithKeyboard(screen.getByRole("combobox", { name: "Show As" }));
+    fireEvent.click(await screen.findByRole("option", { name: "List View" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit post Holiday post" }));
+    expect(await screen.findByLabelText("Edit post body")).toHaveValue("A calm holiday caption");
   });
 });

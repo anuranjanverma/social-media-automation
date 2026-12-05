@@ -62,7 +62,7 @@ class BackendTest(unittest.TestCase):
             "001_init", "002_content", "003_provider_comments", "004_clients",
             "005_client_calendars", "006_global_calendar", "007_client_event_ownership",
             "008_topic_calendar", "009_client_social_handles", "010_social_oauth",
-            "011_youtube_publishing",
+            "011_youtube_publishing", "012_post_media_required",
         ))
         self.assertTrue(h["worker"]["running"])
 
@@ -126,9 +126,15 @@ class BackendTest(unittest.TestCase):
         code, served = call(f"/api/media/{asset['id']}")
         self.assertEqual(code, 200)
         self.assertEqual(served, payload)
+        image = b"\x89PNG\r\n\x1a\nfake-image"
+        code, r = call("/api/media/upload?filename=cover.png", token=self.token, raw=image, ctype="image/png")
+        self.assertEqual(code, 200)
+        self.assertTrue((config.MEDIA_DIR / r["asset"]["path"]).is_file())
         code, _ = call("/api/media/upload?filename=../evil.mp4", token=self.token, raw=payload, ctype="video/mp4")
         self.assertEqual(code, 400)
         code, _ = call("/api/media/upload?filename=notes.txt", token=self.token, raw=b"hello", ctype="text/plain")
+        self.assertEqual(code, 400)
+        code, _ = call("/api/media/upload?filename=cover.png", token=self.token, raw=image, ctype="video/mp4")
         self.assertEqual(code, 400)
 
     def test_oauth_app_secret_stays_out_of_the_database_and_api(self):

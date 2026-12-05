@@ -111,19 +111,24 @@ def _safe_filename(name: str) -> str:
     return name
 
 
-def store_video(filename: str, mime: str, data: bytes) -> tuple[str, str]:
-    """Write an uploaded video under the app data directory and return (id, relative path)."""
+def store_media(filename: str, mime: str, data: bytes) -> tuple[str, str]:
+    """Write an uploaded image or video under MEDIA_DIR and return (id, relative path)."""
     safe = _safe_filename(filename)
     suffix = Path(safe).suffix.lower()
-    if suffix not in {".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv"}:
-        raise PublishError("permanent", "Upload a supported video file (MP4, MOV, M4V, WebM, AVI, or MKV).")
-    if not mime.lower().startswith("video/"):
-        raise PublishError("permanent", "The uploaded file must be a video.")
+    video_suffixes = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv"}
+    image_suffixes = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+    mime = mime.lower()
+    if mime.startswith("video/") and suffix in video_suffixes:
+        folder = "videos"
+    elif mime.startswith("image/") and suffix in image_suffixes:
+        folder = "images"
+    else:
+        raise PublishError("permanent", "Upload a supported image (PNG, JPG, GIF, WebP) or video (MP4, MOV, M4V, WebM, AVI, MKV) file.")
     if not data:
-        raise PublishError("permanent", "The uploaded video is empty.")
+        raise PublishError("permanent", "The uploaded media file is empty.")
     config.ensure_dirs()
     media_id = uuid.uuid4().hex
-    rel = Path("videos") / f"{media_id}{suffix}"
+    rel = Path(folder) / f"{media_id}{suffix}"
     full = (config.MEDIA_DIR / rel).resolve()
     root = config.MEDIA_DIR.resolve()
     if not full.is_relative_to(root):
@@ -131,6 +136,13 @@ def store_video(filename: str, mime: str, data: bytes) -> tuple[str, str]:
     full.parent.mkdir(parents=True, exist_ok=True)
     full.write_bytes(data)
     return media_id, rel.as_posix()
+
+
+def store_video(filename: str, mime: str, data: bytes) -> tuple[str, str]:
+    """Write an uploaded video under the app data directory and return (id, relative path)."""
+    if not mime.lower().startswith("video/"):
+        raise PublishError("permanent", "The uploaded file must be a video.")
+    return store_media(filename, mime, data)
 
 
 def media_path(relative: str | None) -> Path:

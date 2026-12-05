@@ -26,7 +26,7 @@ vi.mock("@/lib/db", async () => {
 const proposal = {
   key: "p1",
   selected: true,
-  name: "Client-only AI event",
+  name: "Client AI event",
   short_description: "",
   detailed_description: "",
   category: "Awareness",
@@ -71,7 +71,7 @@ describe("client-owned AI events", () => {
     expect(globalView.map((r) => r.id).sort()).toEqual(["e1", "e2"]);
   });
 
-  it("approves AI events into the Global Calendar when started from a client calendar", async () => {
+  it("saves a client AI event into the Global Calendar and the client calendar", async () => {
     const cal = await repo.getCalendar("cc1");
     const run = {
       id: "r1",
@@ -87,6 +87,30 @@ describe("client-owned AI events", () => {
     expect(rows).toEqual([{ calendar_id: "g1", client_id: "cl1" }]);
 
     const visible = await repo.listClientCalendarEvents("cc1");
-    expect(visible.map((r) => r.name)).toEqual(["Client-only AI event"]);
+    expect(visible.map((r) => r.name)).toEqual(["Client AI event"]);
+
+    const global = await repo.listGlobalEvents();
+    expect(global.map((r) => r.name)).toEqual(["Client AI event"]);
+
+    const globalCalendar = await repo.listEvents("g1");
+    expect(globalCalendar.map((r) => r.name)).toEqual(["Client AI event"]);
+  });
+
+  it("saves a client AI event generated on the Global Calendar into both views", async () => {
+    const cal = await repo.getCalendar("g1");
+    const run = {
+      id: "r2",
+      calendar_id: "g1",
+      kind: "events",
+      request: JSON.stringify({ client_id: "cl1", client_name: "test2", industry: "Beauty", region: "", use_client_profile: true }),
+    } as unknown as repo.GenerationRun;
+
+    expect(await repo.commitRun(run, cal!, [proposal], "cl1")).toBe(1);
+
+    const global = await repo.listGlobalEvents();
+    expect(global.map((r) => r.name)).toEqual(["Client AI event"]);
+
+    const clientView = await repo.listClientCalendarEvents("cc1");
+    expect(clientView.map((r) => r.name)).toEqual(["Client AI event"]);
   });
 });

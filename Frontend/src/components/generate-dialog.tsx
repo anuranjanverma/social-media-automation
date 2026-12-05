@@ -213,7 +213,7 @@ export function GenerateDialog({
       });
     } else {
       toast.success(`${accepted.length} events proposed${targetClient ? ` for ${targetClient.name}` : ""} — review them before saving`, {
-        description: `${res.providerName} · ${(res.ms / 1000).toFixed(1)}s${rejected.length ? ` · ${rejected.length} rejected by checks` : ""}${targetClient ? ` · saved only in ${targetClient.name}'s calendar` : ""}`,
+        description: `${res.providerName} · ${(res.ms / 1000).toFixed(1)}s${rejected.length ? ` · ${rejected.length} rejected by checks` : ""}${targetClient ? ` · after approval: Global Calendar + ${targetClient.name}'s calendar` : ""}`,
       });
     }
     onOpenChange(false);
@@ -394,8 +394,8 @@ export function GenerateDialog({
                     ? `Topics will become draft posts for ${targetClient.name} only.`
                     : "Choose a client — topic calendars are client-specific."
                   : targetClient
-                    ? `These events are client-specific: they will appear only in ${targetClient.name}'s calendar.`
-                    : "Choose a client to keep these events out of the shared Global Calendar."}
+                    ? `These events are client-specific: they appear in the Global Calendar and ${targetClient.name}'s calendar.`
+                    : "No client selected: these events go into the shared Global Calendar. Choose a client to also add them to that client's calendar."}
               </p>
             </div>
           )}

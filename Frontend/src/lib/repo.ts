@@ -261,11 +261,11 @@ const EVENT_SELECT = `SELECT e.*, c.name AS calendar_name, c.default_time AS def
 
 export const listEvents = (calendarId: string | null) =>
   calendarId
-    ? all<EventRow>(`${EVENT_SELECT} WHERE e.calendar_id = ? AND e.client_id IS NULL ORDER BY e.start_date, e.name`, [calendarId])
-    : all<EventRow>(`${EVENT_SELECT} WHERE e.client_id IS NULL ORDER BY e.start_date, e.name`);
+    ? all<EventRow>(`${EVENT_SELECT} WHERE e.calendar_id = ? ORDER BY e.start_date, e.name`, [calendarId])
+    : all<EventRow>(`${EVENT_SELECT} ORDER BY e.start_date, e.name`);
 
 export const searchEvents = (q: string) =>
-  all<EventRow>(`${EVENT_SELECT} WHERE e.client_id IS NULL AND (e.name LIKE ? OR e.short_description LIKE ?) ORDER BY e.start_date LIMIT 20`, [`%${q}%`, `%${q}%`]);
+  all<EventRow>(`${EVENT_SELECT} WHERE (e.name LIKE ? OR e.short_description LIKE ?) ORDER BY e.start_date LIMIT 20`, [`%${q}%`, `%${q}%`]);
 
 export type EventInput = Pick<
   EventRow,
@@ -815,7 +815,7 @@ export async function seedGlobalObservances(): Promise<number> {
   return after - before;
 }
 
-export const listGlobalEvents = () => all<EventRow>(`${EVENT_SELECT} WHERE c.is_global = 1 AND e.client_id IS NULL ORDER BY e.start_date, e.name`);
+export const listGlobalEvents = () => all<EventRow>(`${EVENT_SELECT} WHERE c.is_global = 1 ORDER BY e.start_date, e.name`);
 
 /**
  * A client's view of the Global Calendar: its own events plus shared events in its scope

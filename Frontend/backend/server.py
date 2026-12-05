@@ -264,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
                 filename = (parse_qs(urlparse(self.path).query).get("filename") or [""])[0]
                 mime = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 data = self._body()
-                media_id, relative = youtube.store_video(filename, mime, data)
+                media_id, relative = youtube.store_media(filename, mime, data)
                 digest = hashlib.sha256(data).hexdigest()
                 try:
                     with db._lock:

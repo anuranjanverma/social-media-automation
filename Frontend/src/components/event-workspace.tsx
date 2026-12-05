@@ -13,6 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { ThreeMonthCalendar, type DayItem } from "@/components/three-month-calendar";
 import { EventFormDialog } from "@/components/event-form-dialog";
+import { PostEditDialog, type PostEditMode } from "@/components/post-edit-dialog";
 import { ImportSheetDialog } from "@/components/import-sheet-dialog";
 import { CategoryChip, StatusBadge } from "@/components/status-badge";
 import { EmptyState } from "@/components/app-shell";
@@ -117,6 +118,7 @@ export function EventWorkspace({
   const [selTime, setSelTime] = useState(calendar?.default_time ?? "10:00");
   const [bulkTime, setBulkTime] = useState(calendar?.default_time ?? "10:00");
   const [editing, setEditing] = useState<repo.EventRow | "new" | null>(null);
+  const [editingPost, setEditingPost] = useState<{ post: repo.PostRow; mode: PostEditMode } | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [filters, setFilters] = useState<ListFilters>({ q: "", category: "all", status: "all", from: "", to: "", sort: "date_asc" });
@@ -352,9 +354,16 @@ export function EventWorkspace({
         <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-sm text-muted-foreground">{p.body}</p>
         {p.pillar && <p className="mt-1 text-xs text-muted-foreground">{p.pillar}{p.content_format ? ` · ${p.content_format}` : ""}</p>}
         {tags.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{tags.join(" ")}</p>}
-        <div className="mt-auto flex items-center gap-2 pt-3">
+        <div className="mt-auto flex flex-wrap items-center gap-2 pt-3">
           <StatusBadge status={p.status} />
-          <span className="ml-auto text-[11px] text-muted-foreground">Manage in Posts &amp; Approvals</span>
+          <Button
+            size="sm"
+            variant="outline"
+            aria-label={p.status === "failed" ? `Reschedule post ${postTopic(p)}` : `Edit post ${postTopic(p)}`}
+            onClick={() => setEditingPost({ post: p, mode: p.status === "failed" ? "reschedule" : "edit" })}
+          >
+            <Pencil /> {p.status === "failed" ? "Reschedule" : "Edit post"}
+          </Button>
         </div>
       </article>
     );
@@ -663,6 +672,14 @@ export function EventWorkspace({
                     {p.scheduled_at ? `${formatTime12(p.scheduled_at.slice(11, 16))} · ` : ""}
                     {(PLATFORM_LABEL[p.platform] ?? p.platform) || "no platform"}
                   </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="ml-auto"
+                    onClick={() => setEditingPost({ post: p, mode: p.status === "failed" ? "reschedule" : "edit" })}
+                  >
+                    <Pencil /> {p.status === "failed" ? "Reschedule" : "Edit"}
+                  </Button>
                 </div>
               </div>
             ))}
@@ -697,6 +714,14 @@ export function EventWorkspace({
           onSaved={refresh}
         />
       )}
+
+      <PostEditDialog
+        post={editingPost?.post ?? null}
+        mode={editingPost?.mode ?? "edit"}
+        open={!!editingPost}
+        onOpenChange={(open) => !open && setEditingPost(null)}
+        onSaved={refresh}
+      />
 
       <AlertDialog open={!!confirm} onOpenChange={(o) => !o && setConfirm(null)}>
         <AlertDialogContent>

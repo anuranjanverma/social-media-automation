@@ -174,11 +174,11 @@ describe("local SQLite schema", () => {
   it("defaults YouTube publishing fields on existing posts", async () => {
     const db = await freshDb();
     db.run("INSERT INTO posts(id, body) VALUES ('p1','Hello')");
-    const post = sqlAll<{ media_asset_id: string | null; privacy: string; title: string; tags: string; external_status: string }>(
+    const post = sqlAll<{ media_asset_id: string | null; media_required: number; privacy: string; title: string; tags: string; external_status: string }>(
       db,
-      "SELECT media_asset_id, privacy, title, tags, external_status FROM posts WHERE id = 'p1'",
+      "SELECT media_asset_id, media_required, privacy, title, tags, external_status FROM posts WHERE id = 'p1'",
     );
-    expect(post[0]).toEqual({ media_asset_id: null, privacy: "private", title: "", tags: "[]", external_status: "" });
+    expect(post[0]).toEqual({ media_asset_id: null, media_required: 0, privacy: "private", title: "", tags: "[]", external_status: "" });
   });
 
   it("stores a client theme and social handles, and removes handles with the client", async () => {

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { PostsPage } from "@/routes/_app/posts";
@@ -40,6 +40,7 @@ const post = (id: string, client_id: string, body: string, overrides: Partial<Re
   content_format: "Post",
   hashtags: "[]",
   media_asset_id: null,
+  media_required: 0,
   external_post_id: null,
   external_status: "",
   external_checked_at: null,
@@ -203,6 +204,78 @@ describe("PostsPage client filter", () => {
           status: "scheduled",
           title: "AI topic video",
           media_asset_id: "media1",
+        }),
+      ),
+    );
+  });
+
+  it("edits a non-YouTube post from the list", async () => {
+    renderPage();
+    await screen.findByText("Acme launch post");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit post" })[0]!);
+    fireEvent.change(await screen.findByLabelText("Edit post body"), { target: { value: "Updated Acme launch post" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(mocks.savePost).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "p1", platform: "instagram", body: "Updated Acme launch post", media_required: 0 }),
+      ),
+    );
+  });
+
+  it("attaches media and marks it required", async () => {
+    renderPage();
+    await screen.findByText("Acme launch post");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit post" })[0]!);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByLabelText("Media is required"));
+    fireEvent.change(within(dialog).getByLabelText("Post media file"), {
+      target: { files: [new File(["image"], "cover.png", { type: "image/png" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(mocks.uploadMedia).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mocks.savePost).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "p1", media_asset_id: "media1", media_required: 1 }),
+      ),
+    );
+  });
+
+  it("blocks scheduling a media-required post without media", async () => {
+    mocks.listPosts.mockResolvedValue([post("m1", "cl1", "Needs media", { status: "approved", media_required: 1 })]);
+    renderPage();
+
+    await screen.findByText("Needs media");
+    fireEvent.click(screen.getByRole("button", { name: "Mark scheduled" }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Attach media before scheduling this post."));
+    expect(mocks.savePost).not.toHaveBeenCalled();
+  });
+
+  it("reschedules a failed post", async () => {
+    mocks.listPosts.mockResolvedValue([
+      post("f1", "cl1", "Failed launch", { status: "failed", fail_reason: "quota", scheduled_at: "2026-12-01T09:00" }),
+    ]);
+    renderPage();
+
+    await screen.findByText("Failed launch");
+    fireEvent.click(screen.getByRole("button", { name: "Reschedule" }));
+    fireEvent.change(await screen.findByLabelText("Edit scheduled date and time"), {
+      target: { value: "2026-12-09T11:30" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reschedule post" }));
+
+    await waitFor(() =>
+      expect(mocks.savePost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "f1",
+          status: "scheduled",
+          scheduled_at: "2026-12-09T11:30",
+          fail_reason: null,
+          external_status: "",
         }),
       ),
     );

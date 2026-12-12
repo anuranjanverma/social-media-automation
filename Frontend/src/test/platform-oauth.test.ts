@@ -3,8 +3,11 @@ import { OAUTH_CALLBACK_URL, OAUTH_PLATFORMS, oauthRedirectWarning } from "@/lib
 import { PLATFORMS } from "@/lib/platforms";
 
 describe("OAuth platform registry", () => {
-  it("covers every social platform exactly once", () => {
-    expect(Object.keys(OAUTH_PLATFORMS).sort()).toEqual([...PLATFORMS].sort());
+  it("covers every social platform plus the WordPress.com blog connection", () => {
+    expect([...PLATFORMS].every((platform) => platform in OAUTH_PLATFORMS)).toBe(true);
+    expect(Object.keys(OAUTH_PLATFORMS).filter((platform) => !PLATFORMS.includes(platform))).toEqual([
+      "wordpress",
+    ]);
   });
 
   it("points the callback at the local backend", () => {

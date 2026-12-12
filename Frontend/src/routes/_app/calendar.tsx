@@ -49,12 +49,12 @@ function AllCalendar() {
         title={selectedClient ? `${selectedClient.name} calendar` : "Event Calendar"}
         subtitle={selectedClient
           ? "This client's Global Calendar view: its own events plus shared events in its category and scope."
-          : "The Global Calendar in one place. Clients follow it and only pick their own times."}
+          : "The Global Calendar in one place, including client-specific events. Clients follow it and only pick their own times."}
         actions={
           <Select value={clientFilter} onValueChange={setClientFilter}>
             <SelectTrigger className="w-56" aria-label="Client view"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value={ALL_CLIENTS}>All clients (shared master)</SelectItem>
+              <SelectItem value={ALL_CLIENTS}>All clients (master calendar)</SelectItem>
               {clients.map((client) => <SelectItem key={client.id} value={client.id}>{client.name}</SelectItem>)}
             </SelectContent>
           </Select>

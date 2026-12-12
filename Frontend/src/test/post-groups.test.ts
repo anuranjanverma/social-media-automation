@@ -16,6 +16,7 @@ const row = (id: string, topic: string, scheduled_at: string | null): PostRow =>
   content_format: "",
   hashtags: "[]",
   media_asset_id: null,
+  media_required: 0,
   external_post_id: null,
   external_status: "",
   external_checked_at: null,

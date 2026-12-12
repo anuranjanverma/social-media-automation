@@ -85,7 +85,7 @@ function PlannerIndex() {
     <div className="space-y-5">
       <PageHeader
         title="Global Calendar"
-        subtitle="The one master calendar. Tag each event with a client category; a client view only shows its own category and scope."
+        subtitle="The one master calendar. Client-specific events are included; a client view shows its own events plus matching shared ones."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Select value={clientFilter} onValueChange={setClientFilter}>
@@ -93,7 +93,7 @@ function PlannerIndex() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={ALL_CLIENTS}>All clients (shared master)</SelectItem>
+                <SelectItem value={ALL_CLIENTS}>All clients (master calendar)</SelectItem>
                 {clients.map((client) => (
                   <SelectItem key={client.id} value={client.id}>{client.name}</SelectItem>
                 ))}

@@ -15,6 +15,7 @@ import { Route as AppAccountsRouteImport } from './routes/_app/accounts'
 import { Route as AppActivityRouteImport } from './routes/_app/activity'
 import { Route as AppAnalyticsRouteImport } from './routes/_app/analytics'
 import { Route as AppAutomationRouteImport } from './routes/_app/automation'
+import { Route as AppBlogRouteImport } from './routes/_app/blog'
 import { Route as AppBrandRouteImport } from './routes/_app/brand'
 import { Route as AppCalendarRouteImport } from './routes/_app/calendar'
 import { Route as AppCampaignsRouteImport } from './routes/_app/campaigns'
@@ -58,6 +59,11 @@ const AppAnalyticsRoute = AppAnalyticsRouteImport.update({
 const AppAutomationRoute = AppAutomationRouteImport.update({
   id: '/automation',
   path: '/automation',
+  getParentRoute: () => AppRouteRoute,
+} as any)
+const AppBlogRoute = AppBlogRouteImport.update({
+  id: '/blog',
+  path: '/blog',
   getParentRoute: () => AppRouteRoute,
 } as any)
 const AppBrandRoute = AppBrandRouteImport.update({
@@ -142,6 +148,7 @@ export interface FileRoutesByFullPath {
   '/activity': typeof AppActivityRoute
   '/analytics': typeof AppAnalyticsRoute
   '/automation': typeof AppAutomationRoute
+  '/blog': typeof AppBlogRoute
   '/brand': typeof AppBrandRoute
   '/calendar': typeof AppCalendarRoute
   '/campaigns': typeof AppCampaignsRoute
@@ -164,6 +171,7 @@ export interface FileRoutesByTo {
   '/activity': typeof AppActivityRoute
   '/analytics': typeof AppAnalyticsRoute
   '/automation': typeof AppAutomationRoute
+  '/blog': typeof AppBlogRoute
   '/brand': typeof AppBrandRoute
   '/calendar': typeof AppCalendarRoute
   '/campaigns': typeof AppCampaignsRoute
@@ -188,6 +196,7 @@ export interface FileRoutesById {
   '/_app/activity': typeof AppActivityRoute
   '/_app/analytics': typeof AppAnalyticsRoute
   '/_app/automation': typeof AppAutomationRoute
+  '/_app/blog': typeof AppBlogRoute
   '/_app/brand': typeof AppBrandRoute
   '/_app/calendar': typeof AppCalendarRoute
   '/_app/campaigns': typeof AppCampaignsRoute
@@ -212,6 +221,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/analytics'
     | '/automation'
+    | '/blog'
     | '/brand'
     | '/calendar'
     | '/campaigns'
@@ -234,6 +244,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/analytics'
     | '/automation'
+    | '/blog'
     | '/brand'
     | '/calendar'
     | '/campaigns'
@@ -257,6 +268,7 @@ export interface FileRouteTypes {
     | '/_app/activity'
     | '/_app/analytics'
     | '/_app/automation'
+    | '/_app/blog'
     | '/_app/brand'
     | '/_app/calendar'
     | '/_app/campaigns'
@@ -321,6 +333,13 @@ declare module '@tanstack/react-router' {
       path: '/automation'
       fullPath: '/automation'
       preLoaderRoute: typeof AppAutomationRouteImport
+      parentRoute: typeof AppRouteRoute
+    }
+    '/_app/blog': {
+      id: '/_app/blog'
+      path: '/blog'
+      fullPath: '/blog'
+      preLoaderRoute: typeof AppBlogRouteImport
       parentRoute: typeof AppRouteRoute
     }
     '/_app/brand': {
@@ -436,6 +455,7 @@ interface AppRouteRouteChildren {
   AppActivityRoute: typeof AppActivityRoute
   AppAnalyticsRoute: typeof AppAnalyticsRoute
   AppAutomationRoute: typeof AppAutomationRoute
+  AppBlogRoute: typeof AppBlogRoute
   AppBrandRoute: typeof AppBrandRoute
   AppCalendarRoute: typeof AppCalendarRoute
   AppCampaignsRoute: typeof AppCampaignsRoute
@@ -458,6 +478,7 @@ const AppRouteRouteChildren: AppRouteRouteChildren = {
   AppActivityRoute: AppActivityRoute,
   AppAnalyticsRoute: AppAnalyticsRoute,
   AppAutomationRoute: AppAutomationRoute,
+  AppBlogRoute: AppBlogRoute,
   AppBrandRoute: AppBrandRoute,
   AppCalendarRoute: AppCalendarRoute,
   AppCampaignsRoute: AppCampaignsRoute,

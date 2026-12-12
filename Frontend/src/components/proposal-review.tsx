@@ -48,7 +48,7 @@ export function ProposalReview({ run, calendar, onDone }: { run: repo.Generation
     setBusy(true);
     try {
       const n = await repo.commitRun(run, calendar, items.map((p) => ({ ...p, end_date: p.end_date < p.start_date ? p.start_date : p.end_date })), clientId);
-      toast.success(`${n} events approved and saved${clientName ? ` for ${clientName}` : ""}`, clientName ? { description: "Find them in the client's scheduler — they are not in the Global Calendar." } : undefined);
+      toast.success(`${n} events approved and saved${clientName ? ` for ${clientName}` : ""}`, clientName ? { description: "Find them in the Global Calendar and the client's scheduler." } : undefined);
       onDone();
     } catch (e) {
       toast.error((e as Error).message);
@@ -67,7 +67,7 @@ export function ProposalReview({ run, calendar, onDone }: { run: repo.Generation
           <p className="text-sm text-muted-foreground">
             From {run.provider_name} ({run.model}).{" "}
             {clientName ? (
-              <span className="font-semibold text-foreground">For {clientName} only — these will appear in that client's scheduler, not the Global Calendar.</span>
+              <span className="font-semibold text-foreground">For {clientName} — they will appear in the Global Calendar and that client's scheduler.</span>
             ) : (
               "Untick, edit or delete anything, then approve."
             )}
@@ -177,7 +177,7 @@ export function ProposalReview({ run, calendar, onDone }: { run: repo.Generation
             <AlertDialogTitle>Approve and save {picked} events?</AlertDialogTitle>
             <AlertDialogDescription>
               {clientName ? (
-                <>They'll be saved for <strong>{clientName}</strong> and appear only in that client's scheduler — not the Global Calendar. </>
+                <>They'll be saved for <strong>{clientName}</strong> and appear in the Global Calendar and that client's scheduler. </>
               ) : (
                 <>They'll be added to “{calendar.name}” using its default time ({calendar.default_time}, {calendar.timezone}). </>
               )}

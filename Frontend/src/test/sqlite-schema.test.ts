@@ -174,11 +174,11 @@ describe("local SQLite schema", () => {
   it("defaults YouTube publishing fields on existing posts", async () => {
     const db = await freshDb();
     db.run("INSERT INTO posts(id, body) VALUES ('p1','Hello')");
-    const post = sqlAll<{ media_asset_id: string | null; privacy: string; title: string; tags: string; external_status: string }>(
+    const post = sqlAll<{ media_asset_id: string | null; media_required: number; privacy: string; title: string; tags: string; external_status: string }>(
       db,
-      "SELECT media_asset_id, privacy, title, tags, external_status FROM posts WHERE id = 'p1'",
+      "SELECT media_asset_id, media_required, privacy, title, tags, external_status FROM posts WHERE id = 'p1'",
     );
-    expect(post[0]).toEqual({ media_asset_id: null, privacy: "private", title: "", tags: "[]", external_status: "" });
+    expect(post[0]).toEqual({ media_asset_id: null, media_required: 0, privacy: "private", title: "", tags: "[]", external_status: "" });
   });
 
   it("stores a client theme and social handles, and removes handles with the client", async () => {
@@ -220,5 +220,27 @@ describe("local SQLite schema", () => {
     expect(sqlAll(db, "SELECT * FROM social_connections").length).toBe(0);
     expect(sqlAll(db, "SELECT * FROM social_oauth_apps WHERE client_id IS NOT NULL").length).toBe(0);
     expect(sqlAll(db, "SELECT * FROM social_oauth_apps WHERE client_id IS NULL").length).toBe(1);
+  });
+
+  it("stores WordPress article fields, selected sites and permission failures", async () => {
+    const db = await freshDb();
+    db.run("INSERT INTO clients(id, name) VALUES ('cl1','Acme')");
+    db.run("INSERT INTO social_connections(id, client_id, platform, status, external_id) VALUES ('s1','cl1','wordpress','connected','123')");
+    db.run("INSERT INTO wordpress_sites(connection_id, site_id, url, name) VALUES ('s1','123','https://acme.example','Acme')");
+    db.run(
+      "INSERT INTO posts(id, client_id, platform, body, status, title, description, excerpt, slug, categories, seo_title, seo_description) " +
+        "VALUES ('p1','cl1','wordpress','body','draft','Title','<p>Body</p>','Short','title','[\"Guides\"]','SEO','Description')",
+    );
+    const post = sqlAll<{ excerpt: string; slug: string; categories: string; seo_title: string }>(
+      db,
+      "SELECT excerpt, slug, categories, seo_title FROM posts WHERE id = 'p1'",
+    );
+    expect(post[0]).toEqual({ excerpt: "Short", slug: "title", categories: '["Guides"]', seo_title: "SEO" });
+    db.run("INSERT INTO publish_attempts(id, post_id, platform, kind, status, error_kind) VALUES ('a1','p1','wordpress','draft','failed','permission')");
+    const attempt = sqlAll<{ error_kind: string }>(db, "SELECT error_kind FROM publish_attempts WHERE id='a1'");
+    expect(attempt[0]?.error_kind).toBe("permission");
+
+    sqlRun(db, "DELETE FROM clients WHERE id = 'cl1'");
+    expect(sqlAll(db, "SELECT * FROM wordpress_sites").length).toBe(0);
   });
 });

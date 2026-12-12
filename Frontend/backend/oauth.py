@@ -99,6 +99,14 @@ PLATFORMS: dict[str, Platform] = {
         docs_url="https://developers.google.com/identity/protocols/oauth2/web-server",
         extra_authorize=(("access_type", "offline"), ("prompt", "consent"), ("include_granted_scopes", "true")),
     ),
+    "wordpress": Platform(
+        id="wordpress",
+        label="WordPress.com",
+        authorize_url="https://public-api.wordpress.com/oauth2/authorize",
+        token_url="https://public-api.wordpress.com/oauth2/token",
+        default_scopes="global",
+        docs_url="https://developer.wordpress.com/docs/oauth2/",
+    ),
     "tiktok": Platform(
         id="tiktok",
         label="TikTok",
@@ -388,6 +396,16 @@ def fetch_profile(platform: str, access_token: str) -> dict:
             "display_name": str(data.get("username") or ""),
             "handle": str(data.get("username") or ""),
         }
+    if platform == "wordpress":
+        data = _request_json(
+            "https://public-api.wordpress.com/rest/v1.1/me?fields=ID,display_name,username",
+            headers=headers,
+        )
+        return {
+            "external_id": str(data.get("ID") or ""),
+            "display_name": str(data.get("display_name") or data.get("username") or ""),
+            "handle": str(data.get("username") or ""),
+        }
     raise OAuthError("Unknown platform.")
 
 
@@ -410,6 +428,167 @@ def _pop_state(state: str) -> dict | None:
     if time.time() - entry["created_at"] > STATE_TTL_SECONDS:
         return None
     return entry
+
+
+# A WordPress.com authorization can expose several sites. The callback page
+# shows them with a one-time link; the token expires with the OAuth state.
+_SITE_SELECTIONS: dict[str, dict] = {}
+_site_selection_lock = threading.Lock()
+
+
+def _remember_site_selection(connection_id: str, sites: list[dict]) -> str:
+    token = pysecrets.token_urlsafe(32)
+    now = time.time()
+    with _site_selection_lock:
+        for key, entry in list(_SITE_SELECTIONS.items()):
+            if now - entry["created_at"] > STATE_TTL_SECONDS:
+                del _SITE_SELECTIONS[key]
+        _SITE_SELECTIONS[token] = {
+            "connection_id": connection_id,
+            "sites": [dict(s) for s in sites],
+            "created_at": now,
+        }
+    return token
+
+
+def _pop_site_selection(token: str) -> dict | None:
+    with _site_selection_lock:
+        entry = _SITE_SELECTIONS.pop(token, None)
+    if not entry:
+        return None
+    if time.time() - entry["created_at"] > STATE_TTL_SECONDS:
+        return None
+    return entry
+
+
+def _save_wordpress_sites(conn, connection_id: str, sites: list[dict]) -> None:
+    now = now_iso()
+    with db._lock:
+        conn.execute("DELETE FROM wordpress_sites WHERE connection_id = ?", (connection_id,))
+        for site in sites:
+            conn.execute(
+                "INSERT INTO wordpress_sites(connection_id, site_id, url, name, created_at) VALUES (?,?,?,?,?)",
+                (connection_id, site["site_id"], site["url"], site["name"], now),
+            )
+
+
+def _wordpress_site_page(token: str, sites: list[dict]) -> str:
+    rows = []
+    for site in sites:
+        url = str(site.get("url") or "")
+        name = html.escape(str(site.get("name") or url))
+        domain = html.escape(str(site.get("domain") or ""))
+        link = "/api/oauth/wordpress/select?" + urllib.parse.urlencode(
+            {"token": token, "site_id": str(site.get("site_id") or "")}
+        )
+        rows.append(
+            f'<li><a href="{html.escape(link)}"><strong>{name}</strong>'
+            f'<span>{domain or html.escape(url)}</span></a></li>'
+        )
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Choose a WordPress.com site — SocialAI Studio</title>
+<style>
+  body {{ margin:0; font-family:Segoe UI,system-ui,-apple-system,sans-serif; background:#f6f7f9; color:#111827; }}
+  main {{ max-width:34rem; margin:10vh auto; padding:2rem; background:#fff; border-radius:1rem;
+          box-shadow:0 12px 40px rgba(15,23,42,.12); }}
+  h1 {{ font-size:1.35rem; margin:0 0 .4rem; }}
+  p {{ margin:0 0 1rem; color:#4b5563; line-height:1.5; }}
+  ul {{ list-style:none; margin:0; padding:0; display:grid; gap:.6rem; }}
+  a {{ display:flex; flex-direction:column; gap:.15rem; padding:.9rem 1rem; border:1px solid #e5e7eb;
+       border-radius:.75rem; color:#111827; text-decoration:none; }}
+  a:hover {{ border-color:#2563eb; background:#eff6ff; }}
+  span {{ color:#6b7280; font-size:.85rem; }}
+</style></head>
+<body><main>
+  <h1>Choose a WordPress.com site</h1>
+  <p>This authorization can publish to more than one site. Pick the site for this client. The link works once and expires in 10 minutes.</p>
+  <ul>{''.join(rows)}</ul>
+</main></body></html>"""
+
+
+def _finish_wordpress_connect(conn, connection_id: str, token: dict) -> tuple[int, str]:
+    from . import wordpress  # local import avoids a module cycle
+
+    try:
+        sites = wordpress.list_sites(token["access_token"])
+    except wordpress.PublishError as e:
+        _save_token(connection_id, token)
+        _mark_error(conn, connection_id, e.message)
+        return 400, _page(False, "Could not read your WordPress.com sites", e.message)
+    except Exception:  # noqa: BLE001 - never expose raw provider details
+        _save_token(connection_id, token)
+        message = "WordPress.com did not return your sites. Try connecting again."
+        _mark_error(conn, connection_id, message)
+        return 400, _page(False, "Could not read your WordPress.com sites", message)
+
+    _save_token(connection_id, token)
+    if not sites:
+        message = "No WordPress.com sites were found for this account. Create a site on WordPress.com, then connect again."
+        _mark_error(conn, connection_id, message)
+        return 400, _page(False, "No WordPress.com site found", message)
+
+    _save_wordpress_sites(conn, connection_id, sites)
+    if len(sites) == 1:
+        site = sites[0]
+        _mark_connected(
+            conn,
+            connection_id,
+            "wordpress",
+            token,
+            {
+                "external_id": site["site_id"],
+                "display_name": site["name"],
+                "handle": site["url"],
+            },
+        )
+        return 200, _page(
+            True,
+            "WordPress.com connected",
+            f"{site['name']} ({site['url']}) is ready for this client. You can close this tab and return to Social AI Studio.",
+        )
+
+    selection_token = _remember_site_selection(connection_id, sites)
+    _mark_error(conn, connection_id, "Choose a WordPress.com site to finish connecting this client.")
+    return 200, _wordpress_site_page(selection_token, sites)
+
+
+def select_wordpress_site(conn, token: str, site_id: str) -> tuple[int, str]:
+    """Consume a one-time site-selection link and finish the connection."""
+    entry = _pop_site_selection(str(token or ""))
+    if not entry:
+        return 400, _page(
+            False,
+            "This site-selection link has expired",
+            "Return to Social AI Studio, open the client, and connect WordPress.com again.",
+        )
+    connection_id = str(entry["connection_id"])
+    site = next((s for s in entry["sites"] if str(s.get("site_id")) == str(site_id)), None)
+    if not site:
+        return 400, _page(False, "Site not found", "That site was not part of this authorization. Start again.")
+    try:
+        connection = _connection_row(conn, connection_id)
+        token_data = _load_token(connection_id)
+        if str(connection.get("platform") or "") != "wordpress":
+            raise OAuthError("That connection is not a WordPress.com connection.")
+    except OAuthError as e:
+        return 400, _page(False, "Connection missing", str(e))
+    _mark_connected(
+        conn,
+        connection_id,
+        "wordpress",
+        token_data,
+        {
+            "external_id": site["site_id"],
+            "display_name": site["name"],
+            "handle": site["url"],
+        },
+    )
+    return 200, _page(
+        True,
+        "WordPress.com site selected",
+        f"{site['name']} ({site['url']}) is ready for this client. You can close this tab and return to Social AI Studio.",
+    )
 
 
 # ---------- database (non-secret metadata only) ----------
@@ -648,6 +827,10 @@ def complete(conn, params: dict) -> tuple[int, str]:
         return 400, _page(False, "OAuth app missing", "The OAuth app configuration was removed. Start again.")
     try:
         token = exchange_code(platform, app, code, entry["redirect_uri"], entry.get("code_verifier"))
+        if platform == "wordpress":
+            # WordPress.com may expose several sites: finish the connection only
+            # after a site has been selected.
+            return _finish_wordpress_connect(conn, entry["connection_id"], token)
         try:
             profile = fetch_profile(platform, token["access_token"])
         except Exception:  # noqa: BLE001 - a profile lookup must not discard a real token
@@ -669,6 +852,10 @@ def refresh(conn, connection_id: str) -> dict:
     platform = str(connection["platform"])
     if platform not in PLATFORMS:
         raise OAuthError("This connection uses an unsupported platform.")
+    if platform == "wordpress":
+        # WordPress.com access tokens do not expire and there is no refresh path.
+        _load_token(connection_id)
+        return {"ok": True, "expires_at": None, "message": "WordPress.com tokens do not expire."}
     app = resolve_app(conn, platform, connection.get("client_id"))
     if not app:
         raise OAuthError("The OAuth app for this platform is missing. Add it again.")
@@ -726,10 +913,44 @@ def valid_youtube_access(conn, connection_id: str) -> dict:
     return {"access_token": access_token, "channel_id": channel_id}
 
 
+def valid_wordpress_access(conn, connection_id: str) -> dict:
+    """Return the stored token and the selected WordPress.com site.
+
+    WordPress.com tokens do not expire and there is no refresh token, so this
+    only verifies the token exists and that a site was chosen after OAuth.
+    """
+    connection = _connection_row(conn, connection_id)
+    if str(connection.get("platform") or "") != "wordpress":
+        raise OAuthError("That connection is not a WordPress.com connection.")
+    token = _load_token(connection_id)
+    if _token_expiring(token):
+        raise OAuthError("WordPress.com access has expired. Reconnect the WordPress.com account.")
+    access_token = str(token.get("access_token") or "").strip()
+    if not access_token:
+        raise OAuthError("WordPress.com access is missing. Reconnect the account.")
+    site_id = str(connection.get("external_id") or "").strip()
+    if not site_id:
+        raise OAuthError("No WordPress.com site is selected for this client. Connect WordPress.com and choose a site.")
+    return {
+        "access_token": access_token,
+        "site_id": site_id,
+        "site_url": str(connection.get("handle") or ""),
+        "site_name": str(connection.get("display_name") or ""),
+    }
+
+
 
 def test_connection(conn, connection_id: str) -> dict:
     connection = _connection_row(conn, connection_id)
     platform = str(connection["platform"])
+    if platform == "wordpress":
+        access = valid_wordpress_access(conn, connection_id)
+        profile = {
+            "external_id": access["site_id"],
+            "display_name": access["site_name"],
+            "handle": access["site_url"],
+        }
+        return {"ok": True, "profile": profile}
     token = _load_token(connection_id)
     try:
         profile = fetch_profile(platform, token["access_token"])

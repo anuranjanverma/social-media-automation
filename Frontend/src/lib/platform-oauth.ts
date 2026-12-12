@@ -75,6 +75,17 @@ export const OAUTH_PLATFORMS: Record<string, OAuthPlatformInfo> = {
     setup:
       "Create a Google Cloud OAuth client (Web application). Google allows http://127.0.0.1 redirects for local apps.",
   },
+  wordpress: {
+    platform: "wordpress",
+    label: "WordPress.com",
+    scopes: "global",
+    tokenAuth: "body",
+    pkce: false,
+    requiresHttpsRedirect: false,
+    docsUrl: "https://developer.wordpress.com/docs/oauth2/",
+    setup:
+      "Create a WordPress.com OAuth2 application at developer.wordpress.com/apps. Register the local callback URL, then connect and choose the site to publish to.",
+  },
   tiktok: {
     platform: "tiktok",
     label: "TikTok",

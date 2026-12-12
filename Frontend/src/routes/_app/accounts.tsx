@@ -152,7 +152,14 @@ function AccountsPage() {
                           </div>
                           <p className="mt-0.5 truncate text-xs text-muted-foreground">
                             {conn.status === "connected"
-                              ? [conn.display_name, conn.handle ? `@${conn.handle}` : ""]
+                              ? [
+                                  conn.display_name,
+                                  conn.handle
+                                    ? conn.platform === "wordpress"
+                                      ? conn.handle.replace(/^https?:\/\//, "").replace(/\/.*$/, "")
+                                      : `@${conn.handle}`
+                                    : "",
+                                ]
                                   .filter(Boolean)
                                   .join(" · ") || "Connected"
                               : conn.last_error || "No account connected"}

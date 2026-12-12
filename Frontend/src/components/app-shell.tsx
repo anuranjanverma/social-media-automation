@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   Bell,
+  BookOpen,
   CalendarDays,
   CalendarRange,
   Cpu,
@@ -47,7 +48,15 @@ const NAV: { section: string; items: { to: string; label: string; icon: React.Co
     ],
   },
   { section: "AI Studio", items: [{ to: "/studio", label: "Content Studio", icon: Sparkles }, { to: "/brand", label: "Brand Voice", icon: PenLine }] },
-  { section: "Content", items: [{ to: "/posts", label: "Posts & Approvals", icon: FileText }, { to: "/post-calendar", label: "Post Calendar", icon: CalendarRange }, { to: "/media", label: "Media Library", icon: Image }] },
+  {
+    section: "Content",
+    items: [
+      { to: "/posts", label: "Posts & Approvals", icon: FileText },
+      { to: "/blog", label: "Blog", icon: BookOpen },
+      { to: "/post-calendar", label: "Post Calendar", icon: CalendarRange },
+      { to: "/media", label: "Media Library", icon: Image },
+    ],
+  },
   { section: "Clients", items: [{ to: "/clients", label: "Clients", icon: Users }] },
   { section: "Campaigns", items: [{ to: "/campaigns", label: "Campaigns", icon: Megaphone }, { to: "/accounts", label: "Social Accounts", icon: Share2 }] },
   { section: "AI Management", items: [{ to: "/providers", label: "AI Provider Manager", icon: Cpu }] },

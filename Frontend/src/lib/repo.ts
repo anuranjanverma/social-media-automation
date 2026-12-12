@@ -978,6 +978,11 @@ export type PostRow = {
   title: string;
   description: string;
   tags: string;
+  excerpt?: string;
+  slug?: string;
+  categories?: string;
+  seo_title?: string;
+  seo_description?: string;
 };
 export type SocialAccount = { id: string; platform: string; display_name: string; handle: string; status: string; note: string };
 export type MediaAsset = { id: string; filename: string; mime: string; bytes: number; tags: string; folder: string; path: string; sha256: string | null };
@@ -1009,12 +1014,39 @@ export const listClientPosts = (clientId: string) =>
 export async function savePost(p: Partial<PostRow> & { body: string }) {
   const id = p.id ?? uid();
   await run(
-    `INSERT INTO posts(id,campaign_id,client_id,platform,body,hashtags,status,scheduled_at,topic,pillar,content_format,fail_reason,title,description,tags,privacy,media_asset_id,media_required,external_status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-     ON CONFLICT(id) DO UPDATE SET body=excluded.body, platform=excluded.platform, hashtags=excluded.hashtags, status=excluded.status, scheduled_at=excluded.scheduled_at, campaign_id=excluded.campaign_id, client_id=excluded.client_id, topic=excluded.topic, pillar=excluded.pillar, content_format=excluded.content_format, fail_reason=excluded.fail_reason, title=excluded.title, description=excluded.description, tags=excluded.tags, privacy=excluded.privacy, media_asset_id=excluded.media_asset_id, media_required=excluded.media_required, external_status=excluded.external_status, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-    [id, p.campaign_id ?? null, p.client_id ?? null, p.platform ?? "", p.body, p.hashtags ?? "", p.status ?? "draft", p.scheduled_at ?? null, p.topic ?? "", p.pillar ?? "", p.content_format ?? "", p.fail_reason ?? null, p.title ?? "", p.description ?? "", p.tags ?? "[]", p.privacy ?? "private", p.media_asset_id ?? null, p.media_required ?? 0, p.external_status ?? ""],
+    `INSERT INTO posts(id,campaign_id,client_id,platform,body,hashtags,status,scheduled_at,topic,pillar,content_format,fail_reason,title,description,tags,privacy,media_asset_id,media_required,external_status,excerpt,slug,categories,seo_title,seo_description) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET body=excluded.body, platform=excluded.platform, hashtags=excluded.hashtags, status=excluded.status, scheduled_at=excluded.scheduled_at, campaign_id=excluded.campaign_id, client_id=excluded.client_id, topic=excluded.topic, pillar=excluded.pillar, content_format=excluded.content_format, fail_reason=excluded.fail_reason, title=excluded.title, description=excluded.description, tags=excluded.tags, privacy=excluded.privacy, media_asset_id=excluded.media_asset_id, media_required=excluded.media_required, external_status=excluded.external_status, excerpt=excluded.excerpt, slug=excluded.slug, categories=excluded.categories, seo_title=excluded.seo_title, seo_description=excluded.seo_description, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+    [id, p.campaign_id ?? null, p.client_id ?? null, p.platform ?? "", p.body, p.hashtags ?? "", p.status ?? "draft", p.scheduled_at ?? null, p.topic ?? "", p.pillar ?? "", p.content_format ?? "", p.fail_reason ?? null, p.title ?? "", p.description ?? "", p.tags ?? "[]", p.privacy ?? "private", p.media_asset_id ?? null, p.media_required ?? 0, p.external_status ?? "", p.excerpt ?? "", p.slug ?? "", p.categories ?? "[]", p.seo_title ?? "", p.seo_description ?? ""],
   );
   await logActivity("post.save", `Post ${id.slice(0, 8)} saved as ${p.status ?? "draft"}`);
   return id;
+}
+
+export type WordpressResult = {
+  ok: boolean;
+  post_id: string;
+  external_post_id: string;
+  external_status: string;
+  url: string;
+  local_status: string;
+};
+
+/** Create a WordPress.com draft for a locally saved article (idempotent). */
+export async function saveWordpressDraft(postId: string): Promise<WordpressResult> {
+  const res = await backendFetch("/api/wordpress/draft", {
+    method: "POST",
+    body: JSON.stringify({ post_id: postId }),
+  });
+  return (await res.json()) as WordpressResult;
+}
+
+/** Publish a WordPress.com article now, or promote an existing draft. */
+export async function publishWordpressNow(postId: string): Promise<WordpressResult> {
+  const res = await backendFetch("/api/wordpress/publish-now", {
+    method: "POST",
+    body: JSON.stringify({ post_id: postId }),
+  });
+  return (await res.json()) as WordpressResult;
 }
 
 export const listAccounts = () => all<SocialAccount>("SELECT * FROM social_accounts ORDER BY platform, display_name");

@@ -180,11 +180,16 @@ export function ClientOAuth({ client }: { client: repo.Client }) {
             STATUS_STYLE["not_connected"] ?? { label: status, className: "bg-muted" };
           const app = appFor(info.platform);
           const working = busy === info.platform;
+          const handleDetail = conn?.handle
+            ? info.platform === "wordpress"
+              ? conn.handle.replace(/^https?:\/\//, "").replace(/\/.*$/, "")
+              : `@${conn.handle}`
+            : "";
           const detail =
             status === "connected"
               ? [
                   conn?.display_name,
-                  conn?.handle ? `@${conn.handle}` : "",
+                  handleDetail,
                   conn?.expires_at ? `expires ${shortDate(conn.expires_at)}` : "no expiry",
                 ]
                   .filter(Boolean)

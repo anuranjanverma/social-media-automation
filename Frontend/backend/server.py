@@ -67,9 +67,15 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     # ---------- security ----------
-    def _origin_ok(self) -> bool:
+    def _origin_ok(self, allow_self: bool = False) -> bool:
         origin = self.headers.get("Origin")
-        return origin is None or origin in config.ALLOWED_ORIGINS
+        if origin is None or origin in config.ALLOWED_ORIGINS:
+            return True
+        if allow_self:
+            host = (self.headers.get("Host") or "").lower()
+            if origin in {f"http://{host}", f"https://{host}"}:
+                return True
+        return False
 
     def _host_ok(self, allow_callback_host: bool = False) -> bool:
         host = (self.headers.get("Host") or "").lower()
@@ -189,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
             # the OAuth state authorizes the callback. No session token is needed.
             if not self._host_ok(allow_callback_host=True):
                 return self._err(403, "Bad host.")
-            if not self._origin_ok():
+            if not self._origin_ok(allow_self=True):
                 return self._err(403, "This page is not allowed to use the local backend.")
             params = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items() if v}
             try:
@@ -246,6 +252,31 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
+        if path == "/api/oauth/wordpress/select":
+            # One-time selection token authorizes this form; no session token.
+            if not self._host_ok(allow_callback_host=True):
+                return self._err(403, "Bad host.")
+            if not self._origin_ok(allow_self=True):
+                return self._err(403, "This page is not allowed to use the local backend.")
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            params = {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items() if v}
+            try:
+                code, page = oauth.select_wordpress_site(
+                    CONN, str(params.get("token") or ""), str(params.get("site_id") or "")
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("wordpress site selection failed")
+                code, page = 500, oauth.callback_page(
+                    False, "Unexpected error", "The local backend could not select that WordPress.com site."
+                )
+            return self._send(
+                code,
+                None,
+                raw=page.encode("utf-8"),
+                ctype="text/html; charset=utf-8",
+                headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"},
+            )
         if not self._guard():
             return
         try:
@@ -288,6 +319,8 @@ class Handler(BaseHTTPRequestHandler):
                 filename = (parse_qs(urlparse(self.path).query).get("filename") or [""])[0]
                 mime = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 data = self._body()
+                if mime.startswith("image/") and len(data) > 20 * 1024 * 1024:
+                    return self._err(400, "Images must be 20 MB or smaller.")
                 media_id, relative = youtube.store_media(filename, mime, data)
                 digest = hashlib.sha256(data).hexdigest()
                 try:
@@ -346,6 +379,24 @@ class Handler(BaseHTTPRequestHandler):
                 d = self._json()
                 removed = oauth.cleanup_client(CONN, str(d["client_id"]))
                 return self._send(200, {"ok": True, "connections": removed})
+            if path == "/api/wordpress/connect":
+                d = self._json()
+                result = oauth.connect_wordpress_basic(
+                    CONN,
+                    str(d.get("client_id") or ""),
+                    str(d.get("site_url") or ""),
+                    str(d.get("username") or ""),
+                    str(d.get("app_password") or ""),
+                )
+                return self._send(200, result)
+            if path == "/api/wordpress/test":
+                d = self._json()
+                result = oauth.test_wordpress_basic(
+                    str(d.get("site_url") or ""),
+                    str(d.get("username") or ""),
+                    str(d.get("app_password") or ""),
+                )
+                return self._send(200, result)
             if path == "/api/wordpress/draft":
                 d = self._json()
                 return self._send(200, save_wordpress_draft(CONN, str(d.get("post_id") or "")))
@@ -686,7 +737,7 @@ def _wordpress_context(conn, post_id: str) -> dict:
         raise wordpress.PublishError("permanent", "That post no longer exists.")
     post = dict(row)
     if str(post.get("platform") or "") != "wordpress":
-        raise wordpress.PublishError("permanent", "That post is not a WordPress.com post.")
+        raise wordpress.PublishError("permanent", "That post is not a WordPress post.")
     return post
 
 
@@ -694,7 +745,7 @@ def _wordpress_access(conn, post: dict) -> dict:
     if not post.get("connection_id") or post.get("connection_status") != "connected":
         raise wordpress.PublishError(
             "auth",
-            "No connected WordPress.com account for this client. Connect WordPress.com and choose a site, then try again.",
+            "No connected WordPress account for this client. Connect WordPress.com or a self-hosted site, then try again.",
         )
     try:
         return oauth.valid_wordpress_access(conn, str(post["connection_id"]))
@@ -727,7 +778,7 @@ def _wordpress_featured_media(post: dict, access: dict) -> str | None:
     if mime and not mime.startswith("image/"):
         raise wordpress.PublishError("permanent", "WordPress featured media must be an image.")
     path = youtube.media_path(relative)
-    uploaded = wordpress.upload_media(access["access_token"], access["site_id"], path, mime)
+    uploaded = wordpress.upload_media(access, path, mime)
     return uploaded["media_id"]
 
 
@@ -746,8 +797,7 @@ def _wordpress_create_remote(
     try:
         featured = _wordpress_featured_media(post, access)
         result = wordpress.create_post(
-            access["access_token"],
-            access["site_id"],
+            access,
             title=article["title"],
             content=article["content"],
             excerpt=article["excerpt"],
@@ -778,8 +828,7 @@ def _wordpress_update_remote(conn, post: dict, access: dict, *, status: str, sch
     attempt_id = _record_publish_attempt(conn, post_id, "status_sync", "started")
     try:
         result = wordpress.update_post(
-            access["access_token"],
-            access["site_id"],
+            access,
             str(post["external_post_id"]),
             status=status,
             title=article["title"],
@@ -884,20 +933,18 @@ def _create_due_wordpress_post(conn, post: dict, scheduled: datetime, current: d
         _mark_wordpress_failed(
             conn,
             post_id,
-            wordpress.PublishError("transient", "WordPress.com publishing failed unexpectedly. This will be retried."),
+            wordpress.PublishError("transient", "WordPress publishing failed unexpectedly. This will be retried."),
         )
         return
     _apply_wordpress_result(conn, post, result, status=status, scheduled=scheduled)
-    log.info("WordPress.com post %s created for post %s (%s)", result.get("post_id"), post_id, status)
+    log.info("WordPress post %s created for post %s (%s)", result.get("post_id"), post_id, status)
 
 
 def _sync_wordpress_status(conn, post: dict, scheduled: datetime, current: datetime) -> None:
     post_id = post["id"]
     try:
         access = _wordpress_access(conn, post)
-        remote = wordpress.fetch_post_status(
-            access["access_token"], access["site_id"], str(post["external_post_id"])
-        )
+        remote = wordpress.fetch_post_status(access, str(post["external_post_id"]))
     except wordpress.PublishError as e:
         _mark_wordpress_failed(conn, post_id, e, kind="status_sync")
         return
@@ -906,7 +953,7 @@ def _sync_wordpress_status(conn, post: dict, scheduled: datetime, current: datet
         _mark_wordpress_failed(
             conn,
             post_id,
-            wordpress.PublishError("transient", "Could not read the WordPress.com post status. This will be retried."),
+            wordpress.PublishError("transient", "Could not read the WordPress post status. This will be retried."),
             kind="status_sync",
         )
         return
@@ -922,7 +969,7 @@ def _sync_wordpress_status(conn, post: dict, scheduled: datetime, current: datet
             )
         if status == "published":
             _record_publish_attempt(conn, post_id, "status_sync", "published", external_id=post.get("external_post_id"))
-        log.info("WordPress.com post %s published for post %s", post.get("external_post_id"), post_id)
+        log.info("WordPress post %s published for post %s", post.get("external_post_id"), post_id)
         return
     if status == "future":
         with db._lock:
@@ -947,7 +994,7 @@ def _sync_wordpress_status(conn, post: dict, scheduled: datetime, current: datet
         _mark_wordpress_failed(
             conn,
             post_id,
-            wordpress.PublishError("permanent", "The WordPress.com post was deleted or moved to trash. Create it again."),
+            wordpress.PublishError("permanent", "The WordPress post was deleted or moved to trash. Create it again."),
             kind="status_sync",
         )
         return
@@ -1006,7 +1053,7 @@ def _wordpress_result(post_id: str, result: dict, *, local_status: str) -> dict:
 
 
 def save_wordpress_draft(conn, post_id: str) -> dict:
-    """Create a WordPress.com draft for a locally saved article. Idempotent."""
+    """Create a WordPress draft for a locally saved article. Idempotent."""
     post = _wordpress_context(conn, post_id)
     if post.get("external_post_id"):
         if post.get("external_status") == "draft":
@@ -1017,7 +1064,7 @@ def save_wordpress_draft(conn, post_id: str) -> dict:
             )
         raise wordpress.PublishError(
             "permanent",
-            "This article already has a WordPress.com post. Saving it as a draft would overwrite that post.",
+            "This article already has a WordPress post. Saving it as a draft would overwrite that post.",
         )
     try:
         access = _wordpress_access(conn, post)
@@ -1058,7 +1105,7 @@ def publish_wordpress_now(conn, post_id: str) -> dict:
 
 
 def process_due_posts(conn=None):
-    """Publish due YouTube videos and WordPress.com articles. Other platforms
+    """Publish due YouTube videos and WordPress articles. Other platforms
     still fail honestly because their adapters are not enabled."""
     c = conn or CONN
     if c is None:

@@ -1,4 +1,8 @@
-"""WordPress.com publishing tests. Run: python -m unittest discover -s backend/tests -v"""
+"""WordPress.com and self-hosted WordPress publishing tests.
+
+Run: python -m unittest discover -s backend/tests -v
+"""
+import base64
 import json
 import os
 import re
@@ -14,7 +18,14 @@ TMP = tempfile.mkdtemp(prefix="socialai-wordpress-test-")
 os.environ.setdefault("SOCIALAI_DATA_DIR", TMP)
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend import config, db, oauth, server, wordpress  # noqa: E402
+from backend import config, db, oauth, secrets_store, server, wordpress  # noqa: E402
+
+OAUTH_AUTH = {
+    "kind": "oauth",
+    "access_token": "tok",
+    "site_id": "123",
+    "base": f"{wordpress.WPCOM_V2}/sites/123",
+}
 
 
 def utc_local(minutes: int, tz: str = "UTC") -> str:
@@ -43,6 +54,8 @@ class WordpressUtilsTest(unittest.TestCase):
         self.assertEqual(wordpress._classify_http(400, b"{}").kind, "permanent")
         self.assertEqual(wordpress._classify_http(429, b"{}").kind, "transient")
         self.assertEqual(wordpress._classify_http(503, b"{}").kind, "transient")
+        self.assertEqual(wordpress._classify_http(404, b"{}", "base").kind, "permanent")
+        self.assertIn("disabled", wordpress._classify_http(404, b"{}", "base").message.lower())
 
     def test_term_limits(self):
         self.assertEqual(len(wordpress.term_names([f"tag{i}" for i in range(20)], wordpress.MAX_TAGS)), 10)
@@ -50,20 +63,52 @@ class WordpressUtilsTest(unittest.TestCase):
             len(wordpress.term_names(",".join(f"cat{i}" for i in range(20)), wordpress.MAX_CATEGORIES)), 5
         )
 
+    def test_site_url_normalization_and_safety(self):
+        self.assertEqual(wordpress.normalize_site_url("blog.example/"), "https://blog.example")
+        self.assertEqual(wordpress.normalize_site_url("blog.example/wp-json/wp/v2/"), "https://blog.example")
+        self.assertEqual(wordpress.normalize_site_url("https://blog.example/site/wp-json/"), "https://blog.example/site")
+        self.assertEqual(wordpress.normalize_site_url("http://localhost:8080/"), "http://localhost:8080")
+        with self.assertRaises(wordpress.PublishError) as caught:
+            wordpress.normalize_site_url("http://blog.example")
+        self.assertIn("HTTPS", caught.exception.message)
+        with self.assertRaises(wordpress.PublishError):
+            wordpress.normalize_site_url("https://user:pass@blog.example")
+        with self.assertRaises(wordpress.PublishError):
+            wordpress.normalize_site_url("ftp://blog.example")
+        self.assertEqual(
+            wordpress.rest_base_candidates("https://blog.example"),
+            ["https://blog.example/wp-json/wp/v2", "https://blog.example/?rest_route=/wp/v2"],
+        )
+
+    def test_rest_base_candidates_support_plain_and_rest_route_urls(self):
+        self.assertEqual(
+            wordpress._api_url("https://blog.example/wp-json/wp/v2", "posts/9", {"context": "edit"}),
+            "https://blog.example/wp-json/wp/v2/posts/9?context=edit",
+        )
+        self.assertEqual(
+            wordpress._api_url("https://blog.example/?rest_route=/wp/v2", "posts/9", {"context": "edit"}),
+            "https://blog.example/?rest_route=/wp/v2/posts/9&context=edit",
+        )
+
+    def test_basic_headers_never_expose_the_password(self):
+        headers = wordpress._headers({"kind": "basic", "username": "editor", "app_password": "abcd efgh"})
+        expected = base64.b64encode(b"editor:abcd efgh").decode("ascii")
+        self.assertEqual(headers["Authorization"], f"Basic {expected}")
+        self.assertNotIn("abcd efgh", json.dumps({k: v for k, v in headers.items() if k != "Authorization"}))
+
     def test_create_post_sends_resolved_terms_and_future_date(self):
         captured = {}
 
-        def fake_form(url, token, form, method="POST"):
-            captured.update({"url": url, "token": token, "form": form})
-            return {"ID": "99", "status": "future", "URL": "https://site.example/99"}
+        def fake_json(url, auth, payload, method="POST", context="request"):
+            captured.update({"url": url, "auth": auth, "payload": payload})
+            return {"id": 99, "status": "future", "link": "https://site.example/99"}
 
         scheduled = datetime(2027, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
         with patch.object(wordpress, "_resolve_kind", side_effect=[["11"], ["21"]]), patch.object(
-            wordpress, "_request_form", side_effect=fake_form
+            wordpress, "_json_request", side_effect=fake_json
         ):
             result = wordpress.create_post(
-                "secret-token",
-                "123",
+                OAUTH_AUTH,
                 title="Hello",
                 content="<p>Body</p>",
                 excerpt="Short",
@@ -75,37 +120,89 @@ class WordpressUtilsTest(unittest.TestCase):
                 featured_media="55",
             )
         self.assertEqual(result["post_id"], "99")
-        self.assertEqual(captured["form"]["tags"], "11")
-        self.assertEqual(captured["form"]["categories"], "21")
-        self.assertEqual(captured["form"]["status"], "future")
-        self.assertEqual(captured["form"]["date_gmt"], "2027-01-02T03:04:05Z")
-        self.assertEqual(captured["form"]["featured_media"], "55")
-        self.assertNotIn("secret-token", json.dumps(captured["form"]))
+        self.assertEqual(captured["url"], f"{wordpress.WPCOM_V2}/sites/123/posts")
+        self.assertEqual(captured["payload"]["tags"], [11])
+        self.assertEqual(captured["payload"]["categories"], [21])
+        self.assertEqual(captured["payload"]["status"], "future")
+        self.assertEqual(captured["payload"]["date_gmt"], "2027-01-02T03:04:05Z")
+        self.assertEqual(captured["payload"]["featured_media"], 55)
+        self.assertNotIn("tok", json.dumps(captured["payload"]))
+
+    def test_basic_create_uses_discovered_rest_base(self):
+        captured = {}
+
+        def fake_json(url, auth, payload, method="POST", context="request"):
+            captured.update({"url": url, "auth": auth})
+            return {"id": 5, "status": "draft", "link": ""}
+
+        auth = {
+            "kind": "basic",
+            "username": "editor",
+            "app_password": "app-pass",
+            "base": "https://blog.example/?rest_route=/wp/v2",
+        }
+        with patch.object(wordpress, "_resolve_kind", side_effect=[[], []]), patch.object(
+            wordpress, "_json_request", side_effect=fake_json
+        ):
+            result = wordpress.create_post(auth, title="T", content="<p>C</p>", status="draft")
+        self.assertEqual(result["post_id"], "5")
+        self.assertEqual(captured["url"], "https://blog.example/?rest_route=/wp/v2/posts")
+        self.assertEqual(captured["auth"]["kind"], "basic")
+
+    def test_discover_basic_falls_back_to_rest_route(self):
+        calls = []
+
+        def fake_json(url, auth, **kwargs):
+            calls.append(url)
+            if "/wp-json/wp/v2/users/me" in url:
+                raise wordpress.PublishError("permanent", "WordPress REST API is disabled or blocked.", 404)
+            if "rest_route=/wp/v2/users/me" in url:
+                self.assertIn("rest_route=/wp/v2/users/me&context=edit", url)
+                return {"id": 7, "slug": "editor", "name": "Editor"}
+            if "rest_route=/" in url:
+                return {"name": "My Blog"}
+            raise AssertionError(url)
+
+        with patch.object(wordpress, "_request_json", side_effect=fake_json):
+            found = wordpress.discover_basic("https://blog.example", "editor", "app-pass")
+        self.assertEqual(found["site_name"], "My Blog")
+        self.assertEqual(found["rest_base"], "https://blog.example/?rest_route=/wp/v2")
+        self.assertEqual(found["user_id"], "7")
+        self.assertTrue(any("wp-json" in url for url in calls))
+
+    def test_discover_basic_rejects_bad_password(self):
+        def fake_json(url, auth, **kwargs):
+            raise wordpress.PublishError("auth", "WordPress rejected the credentials.", 401)
+
+        with patch.object(wordpress, "_request_json", side_effect=fake_json):
+            with self.assertRaises(wordpress.PublishError) as caught:
+                wordpress.discover_basic("https://blog.example", "editor", "wrong")
+        self.assertEqual(caught.exception.kind, "auth")
 
     def test_upload_media_requires_an_image(self):
         config.ensure_dirs()
         video = config.MEDIA_DIR / "unit-blog.mp4"
         video.write_bytes(b"video")
         with self.assertRaises(wordpress.PublishError) as caught:
-            wordpress.upload_media("tok", "1", video, "video/mp4")
+            wordpress.upload_media(OAUTH_AUTH, video, "video/mp4")
         self.assertEqual(caught.exception.kind, "permanent")
 
-    def test_upload_media_sends_file_boundary_and_returns_id(self):
+    def test_upload_media_sends_raw_bytes_and_returns_id(self):
         config.ensure_dirs()
         image = config.MEDIA_DIR / "unit-blog.png"
         image.write_bytes(b"png-bytes")
         captured = {}
 
-        def fake_request(url, token, *, data=None, content_type=None, method="GET"):
-            captured.update({"url": url, "token": token, "data": data, "ctype": content_type})
-            return {"media": [{"ID": "77", "URL": "https://site.example/i.png"}]}
+        def fake_request(url, auth, *, data=None, content_type=None, method="GET", **kwargs):
+            captured.update({"url": url, "auth": auth, "data": data, "ctype": content_type, "extra": kwargs})
+            return {"id": 77, "source_url": "https://site.example/i.png"}
 
-        with patch.object(wordpress, "_request", side_effect=fake_request):
-            uploaded = wordpress.upload_media("secret-token", "123", image, "image/png")
+        with patch.object(wordpress, "_request_json", side_effect=fake_request):
+            uploaded = wordpress.upload_media(OAUTH_AUTH, image, "image/png")
         self.assertEqual(uploaded["media_id"], "77")
-        self.assertIn("multipart/form-data", captured["ctype"])
-        self.assertIn(b"png-bytes", captured["data"])
-        self.assertNotIn(b"secret-token", captured["data"])
+        self.assertEqual(captured["ctype"], "image/png")
+        self.assertEqual(captured["data"], b"png-bytes")
+        self.assertNotIn("tok", json.dumps(captured["extra"]))
 
 
 class WordpressSchedulerTest(unittest.TestCase):
@@ -115,8 +212,8 @@ class WordpressSchedulerTest(unittest.TestCase):
         db.migrate(self.conn)
         self.conn.execute("INSERT INTO clients(id,name,timezone) VALUES ('c1','Client','Asia/Kolkata')")
         self.conn.execute(
-            "INSERT INTO social_connections(id,client_id,platform,status,external_id,handle,display_name) "
-            "VALUES ('conn1','c1','wordpress','connected','123','https://site.example','Site')"
+            "INSERT INTO social_connections(id,client_id,platform,status,external_id,handle,display_name,auth_kind,site_url) "
+            "VALUES ('conn1','c1','wordpress','connected','123','https://site.example','Site','oauth','')"
         )
 
     def tearDown(self):
@@ -151,7 +248,7 @@ class WordpressSchedulerTest(unittest.TestCase):
     def post(self):
         return dict(self.conn.execute("SELECT * FROM posts WHERE id='p1'").fetchone())
 
-    @patch("backend.server.oauth.valid_wordpress_access", return_value={"access_token": "tok", "site_id": "123"})
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
     @patch("backend.server.wordpress.create_post")
     def test_future_post_creates_one_wordpress_future_post(self, create, _access):
         create.return_value = {"post_id": "wp-1", "status": "future", "url": "https://site.example/1"}
@@ -169,7 +266,7 @@ class WordpressSchedulerTest(unittest.TestCase):
         attempts = self.conn.execute("SELECT status FROM publish_attempts WHERE post_id='p1'").fetchall()
         self.assertEqual([a["status"] for a in attempts], ["scheduled"])
 
-    @patch("backend.server.oauth.valid_wordpress_access", return_value={"access_token": "tok", "site_id": "123"})
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
     @patch("backend.server.wordpress.create_post")
     def test_due_post_publishes_and_becomes_published(self, create, _access):
         create.return_value = {"post_id": "wp-2", "status": "publish", "url": "https://site.example/2"}
@@ -181,7 +278,7 @@ class WordpressSchedulerTest(unittest.TestCase):
         self.assertEqual(row["external_status"], "published")
         self.assertIsNotNone(row["published_at"])
 
-    @patch("backend.server.oauth.valid_wordpress_access", return_value={"access_token": "tok", "site_id": "123"})
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
     @patch("backend.server.wordpress.fetch_post_status")
     @patch("backend.server.wordpress.create_post")
     def test_restart_syncs_existing_external_id_without_duplicate(self, create, fetch, _access):
@@ -197,7 +294,7 @@ class WordpressSchedulerTest(unittest.TestCase):
         self.assertEqual(row["status"], "published")
         self.assertEqual(row["external_status"], "published")
 
-    @patch("backend.server.oauth.valid_wordpress_access", return_value={"access_token": "tok", "site_id": "123"})
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
     @patch("backend.server.wordpress.update_post")
     def test_due_saved_draft_is_promoted_without_a_second_post(self, update, _access):
         update.return_value = {"post_id": "wp-4", "status": "publish", "url": "https://site.example/4"}
@@ -208,16 +305,16 @@ class WordpressSchedulerTest(unittest.TestCase):
         with patch("backend.server.wordpress.fetch_post_status", return_value={"status": "draft", "url": ""}):
             server.process_due_posts(self.conn)
         update.assert_called_once()
-        self.assertEqual(update.call_args.args[2], "wp-4")
+        self.assertEqual(update.call_args.args[1], "wp-4")
         row = self.post()
         self.assertEqual(row["status"], "published")
         self.assertEqual(row["external_post_id"], "wp-4")
 
-    @patch("backend.server.oauth.valid_wordpress_access", return_value={"access_token": "tok", "site_id": "123"})
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
     @patch("backend.server.wordpress.create_post")
     def test_permission_error_is_failed_with_clear_reason(self, create, _access):
         create.side_effect = wordpress.PublishError(
-            "permission", "WordPress.com refused permission. The connected account needs permission to publish posts.", 403
+            "permission", "WordPress refused permission. The connected account needs permission to publish posts.", 403
         )
         self.add_post(utc_local(-1, "Asia/Kolkata"))
         server.process_due_posts(self.conn)
@@ -229,10 +326,10 @@ class WordpressSchedulerTest(unittest.TestCase):
         )
         self.assertEqual(attempt["error_kind"], "permission")
 
-    @patch("backend.server.oauth.valid_wordpress_access", return_value={"access_token": "tok", "site_id": "123"})
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
     @patch("backend.server.wordpress.create_post")
     def test_transient_error_stays_scheduled_for_retry(self, create, _access):
-        create.side_effect = wordpress.PublishError("transient", "WordPress.com is temporarily unavailable.", 503)
+        create.side_effect = wordpress.PublishError("transient", "WordPress is temporarily unavailable.", 503)
         self.add_post(utc_local(-1, "Asia/Kolkata"))
         server.process_due_posts(self.conn)
         row = self.post()
@@ -240,7 +337,7 @@ class WordpressSchedulerTest(unittest.TestCase):
         self.assertEqual(row["external_status"], "retrying")
         self.assertIn("temporarily", row["fail_reason"])
 
-    @patch("backend.server.oauth.valid_wordpress_access", side_effect=oauth.OAuthError("No WordPress.com site is selected."))
+    @patch("backend.server.oauth.valid_wordpress_access", side_effect=oauth.OAuthError("No WordPress site is selected."))
     @patch("backend.server.wordpress.create_post")
     def test_missing_site_fails_before_publishing(self, create, _access):
         self.add_post(utc_local(-1, "Asia/Kolkata"))
@@ -250,7 +347,7 @@ class WordpressSchedulerTest(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertIn("site", row["fail_reason"].lower())
 
-    @patch("backend.server.oauth.valid_wordpress_access", return_value={"access_token": "tok", "site_id": "123"})
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
     @patch("backend.server.wordpress.create_post")
     def test_save_draft_creates_a_remote_draft_once(self, create, _access):
         create.return_value = {"post_id": "wp-draft", "status": "draft", "url": "https://site.example/draft"}
@@ -264,7 +361,7 @@ class WordpressSchedulerTest(unittest.TestCase):
         self.assertEqual(again["external_post_id"], "wp-draft")
         self.assertEqual(create.call_count, 1)
 
-    @patch("backend.server.oauth.valid_wordpress_access", return_value={"access_token": "tok", "site_id": "123"})
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
     @patch("backend.server.wordpress.create_post")
     def test_publish_now_marks_local_published(self, create, _access):
         create.return_value = {"post_id": "wp-now", "status": "publish", "url": "https://site.example/now"}
@@ -274,6 +371,100 @@ class WordpressSchedulerTest(unittest.TestCase):
         row = self.post()
         self.assertEqual(row["status"], "published")
         self.assertEqual(row["external_status"], "published")
+
+
+class WordpressBasicConnectionTest(unittest.TestCase):
+    def setUp(self):
+        config.ensure_dirs()
+        self.conn = db.connect(Path(tempfile.mkdtemp(prefix="socialai-wp-basic-")) / "test.sqlite")
+        db.migrate(self.conn)
+        self.conn.execute("INSERT INTO clients(id,name) VALUES ('c1','Client')")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def found(self):
+        return {
+            "site_url": "https://blog.example",
+            "rest_base": "https://blog.example/wp-json/wp/v2",
+            "site_name": "My Blog",
+            "user_id": "7",
+            "username": "Editor",
+        }
+
+    @patch("backend.wordpress.discover_basic")
+    def test_connect_stores_kind_url_and_encrypted_password_only(self, discover):
+        discover.return_value = self.found()
+        result = oauth.connect_wordpress_basic(self.conn, "c1", "https://blog.example", "editor", "app-pass")
+        row = dict(self.conn.execute("SELECT * FROM social_connections WHERE client_id='c1'").fetchone())
+        self.assertEqual(row["auth_kind"], "basic")
+        self.assertEqual(row["site_url"], "https://blog.example")
+        self.assertEqual(row["status"], "connected")
+        self.assertEqual(row["display_name"], "My Blog")
+        self.assertEqual(secrets_store.get_key(f"wp-basic:{row['id']}"), json.dumps({"username": "editor", "app_password": "app-pass"}))
+        self.assertNotIn("app-pass", json.dumps(row))
+        self.assertNotIn("app-pass", json.dumps(result))
+
+    @patch("backend.wordpress.discover_basic")
+    def test_connecting_again_reuses_the_same_connection(self, discover):
+        discover.return_value = self.found()
+        first = oauth.connect_wordpress_basic(self.conn, "c1", "https://blog.example", "editor", "app-pass")
+        second = oauth.connect_wordpress_basic(self.conn, "c1", "https://blog.example", "editor", "app-pass-2")
+        self.assertEqual(first["connection"]["id"], second["connection"]["id"])
+        count = self.conn.execute("SELECT COUNT(*) AS n FROM social_connections WHERE platform='wordpress'").fetchone()["n"]
+        self.assertEqual(count, 1)
+        connection_id = first["connection"]["id"]
+        self.assertIn("app-pass-2", secrets_store.get_key(f"wp-basic:{connection_id}"))
+
+    @patch("backend.wordpress.discover_basic")
+    def test_valid_access_uses_basic_credentials(self, discover):
+        discover.return_value = self.found()
+        result = oauth.connect_wordpress_basic(self.conn, "c1", "https://blog.example", "editor", "app-pass")
+        with patch.object(wordpress, "discover_basic", return_value=self.found()):
+            access = oauth.valid_wordpress_access(self.conn, result["connection"]["id"])
+        self.assertEqual(access["kind"], "basic")
+        self.assertEqual(access["base"], "https://blog.example/wp-json/wp/v2")
+        self.assertEqual(access["username"], "editor")
+        self.assertEqual(access["app_password"], "app-pass")
+
+    @patch("backend.wordpress.discover_basic")
+    def test_disconnect_clears_both_secret_kinds(self, discover):
+        discover.return_value = self.found()
+        result = oauth.connect_wordpress_basic(self.conn, "c1", "https://blog.example", "editor", "app-pass")
+        connection_id = result["connection"]["id"]
+        oauth.disconnect(self.conn, connection_id)
+        row = dict(self.conn.execute("SELECT * FROM social_connections WHERE id=?", (connection_id,)).fetchone())
+        self.assertEqual(row["status"], "not_connected")
+        self.assertEqual(row["auth_kind"], "oauth")
+        self.assertEqual(row["site_url"], "")
+        self.assertFalse(secrets_store.get_key(f"wp-basic:{connection_id}"))
+        self.assertFalse(secrets_store.get_key(f"oauth-token:{connection_id}"))
+
+    @patch("backend.wordpress.discover_basic")
+    def test_reconcile_keeps_valid_basic_connection(self, discover):
+        discover.return_value = self.found()
+        result = oauth.connect_wordpress_basic(self.conn, "c1", "https://blog.example", "editor", "app-pass")
+        oauth.reconcile_connections(self.conn)
+        row = dict(self.conn.execute("SELECT * FROM social_connections WHERE id=?", (result["connection"]["id"],)).fetchone())
+        self.assertEqual(row["status"], "connected")
+
+    @patch("backend.wordpress.discover_basic")
+    def test_reconcile_marks_missing_basic_secret_as_stale(self, discover):
+        discover.return_value = self.found()
+        result = oauth.connect_wordpress_basic(self.conn, "c1", "https://blog.example", "editor", "app-pass")
+        connection_id = result["connection"]["id"]
+        secrets_store.set_key(f"wp-basic:{connection_id}", "")
+        oauth.reconcile_connections(self.conn)
+        row = dict(self.conn.execute("SELECT * FROM social_connections WHERE id=?", (connection_id,)).fetchone())
+        self.assertEqual(row["status"], "not_connected")
+        self.assertIn("Application Password", row["last_error"])
+
+    @patch("backend.wordpress.discover_basic", side_effect=wordpress.PublishError("auth", "WordPress rejected the credentials.", 401))
+    def test_bad_credentials_are_not_saved(self, _discover):
+        with self.assertRaises(oauth.OAuthError):
+            oauth.connect_wordpress_basic(self.conn, "c1", "https://blog.example", "editor", "wrong")
+        count = self.conn.execute("SELECT COUNT(*) AS n FROM social_connections").fetchone()["n"]
+        self.assertEqual(count, 0)
 
 
 class WordpressOAuthTest(unittest.TestCase):
@@ -309,6 +500,7 @@ class WordpressOAuthTest(unittest.TestCase):
         self.assertIn("One", page)
         conn = dict(self.conn.execute("SELECT * FROM social_connections WHERE id='conn1'").fetchone())
         self.assertEqual(conn["status"], "connected")
+        self.assertEqual(conn["auth_kind"], "oauth")
         self.assertEqual(conn["external_id"], "123")
         self.assertEqual(conn["handle"], "https://one.example")
 
@@ -322,9 +514,9 @@ class WordpressOAuthTest(unittest.TestCase):
         code, page = oauth.complete(self.conn, {"state": self.state(), "code": "abc"})
         self.assertEqual(code, 200)
         self.assertIn("Choose a WordPress.com site", page)
-        match = re.search(r"select\?token=([^&\"']+)&amp;site_id=2|select\?token=([^&\"']+)&site_id=2", page)
-        self.assertIsNotNone(match)
-        token = match.group(1) or match.group(2)
+        token = re.search(r'name="token" value="([^"]+)"', page).group(1)
+        site_id = re.search(r'name="site_id" value="2"', page)
+        self.assertIsNotNone(site_id)
         code, selected = oauth.select_wordpress_site(self.conn, token, "2")
         self.assertEqual(code, 200)
         self.assertIn("Two", selected)

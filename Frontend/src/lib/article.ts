@@ -11,6 +11,9 @@ export type ArticleRequest = {
   tone?: string;
   keywords?: string;
   word_count?: number;
+  cta?: string;
+  brand_context?: string | null;
+  language?: string;
   client_name?: string | null;
   client_description?: string | null;
   industry?: string | null;
@@ -26,6 +29,7 @@ export type Article = {
   categories: string[];
   seo_title: string;
   seo_description: string;
+  featured_image_prompt: string;
 };
 
 export type ArticleRun = (opts: {
@@ -170,18 +174,21 @@ export function sanitizeArticleHtml(value: string): string {
 
 export function buildArticlePrompt(req: ArticleRequest): { system: string; user: string } {
   const words = Math.max(350, Math.min(2000, Number(req.word_count) || 900));
+  const language = (req.language || "English").trim() || "English";
   const system = [
     "You are an experienced blog editor and SEO writer.",
-    "Write a complete, factual article for a WordPress.com blog. Never invent statistics, studies, awards or quotes.",
-    "Use clear headings, short paragraphs and a useful conclusion. Do not add a call to action that promises results.",
+    `Write a complete, factual article in ${language} for a WordPress blog. Never invent statistics, studies, awards or quotes.`,
+    "Use clear headings, short paragraphs and a useful conclusion. Never promise results in the call to action.",
     req.industry ? `Industry: ${req.industry}.` : "",
     req.client_description ? `Client profile: ${req.client_description}` : "",
+    req.brand_context ? `Brand context: ${req.brand_context}` : "",
     req.guidelines ? `Brand guidelines: ${req.guidelines}` : "",
     "content_html must be clean semantic HTML using only: p, h2, h3, h4, ul, ol, li, strong, em, blockquote, a, br, hr, figure, figcaption, table, thead, tbody, tr, th, td.",
     "Do not use scripts, styles, inline event handlers, images, iframes or markdown fences. Links must be absolute http(s) URLs.",
     "Reply with one JSON object and nothing else. No markdown, no explanation before or after it.",
-    'Exact shape: {"title":"","slug":"","excerpt":"","content_html":"","tags":[""],"categories":[""],"seo_title":"","seo_description":""}',
+    'Exact shape: {"title":"","slug":"","excerpt":"","content_html":"","tags":[""],"categories":[""],"seo_title":"","seo_description":"","featured_image_prompt":""}',
     "Use at most 10 tags and 5 categories. seo_title under 60 characters, seo_description under 160 characters.",
+    "featured_image_prompt must describe one safe, photorealistic featured image with no text, logos or recognizable people.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -191,9 +198,11 @@ export function buildArticlePrompt(req: ArticleRequest): { system: string; user:
     req.audience ? `Audience: ${req.audience}.` : "",
     req.tone ? `Tone: ${req.tone}.` : "",
     req.keywords ? `Keywords to work in naturally: ${req.keywords}.` : "",
+    req.cta ? `End with this call to action: ${req.cta}.` : "",
     req.client_name ? `Client: ${req.client_name}.` : "",
+    `Language: ${language}.`,
     `Target length: about ${words} words.`,
-    "Return the article as JSON with an editable title, slug, excerpt, HTML content, tags, categories and SEO fields.",
+    "Return the article as JSON with an editable title, slug, excerpt, HTML content, tags, categories, SEO fields and a featured image prompt.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -226,6 +235,7 @@ export function validateArticle(raw: unknown): Article {
   const categories = names(obj["categories"] ?? obj["category"], MAX_CATEGORIES);
   const seoTitle = (str(obj["seo_title"] ?? obj["seoTitle"], 70) || title).slice(0, 70);
   const seoDescription = (str(obj["seo_description"] ?? obj["seoDescription"], 170) || excerpt).slice(0, 170);
+  const imagePrompt = str(obj["featured_image_prompt"] ?? obj["image_prompt"], 500);
   return {
     title,
     slug,
@@ -235,6 +245,7 @@ export function validateArticle(raw: unknown): Article {
     categories,
     seo_title: seoTitle,
     seo_description: seoDescription,
+    featured_image_prompt: imagePrompt,
   };
 }
 
@@ -253,6 +264,7 @@ export function mockArticleResponse(req: ArticleRequest): string {
     categories: ["Guides"],
     seo_title: topic.slice(0, 60),
     seo_description: `A short test article about ${topic}.`.slice(0, 160),
+    featured_image_prompt: `A clean, bright editorial photo that represents ${topic}, no text or logos.`,
   });
 }
 

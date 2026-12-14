@@ -28,6 +28,7 @@ def make_conn() -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript((MIGRATIONS / "004_clients.sql").read_text(encoding="utf-8"))
     conn.executescript((MIGRATIONS / "010_social_oauth.sql").read_text(encoding="utf-8"))
+    conn.executescript((MIGRATIONS / "014_wordpress_connection_kinds.sql").read_text(encoding="utf-8"))
     conn.execute("INSERT INTO clients(id, name) VALUES ('c1', 'Acme')")
     conn.execute("INSERT INTO clients(id, name) VALUES ('c2', 'Other')")
     conn.commit()

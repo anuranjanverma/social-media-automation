@@ -621,6 +621,8 @@ export type SocialConnection = {
   display_name: string;
   external_id: string | null;
   status: string;
+  auth_kind: string;
+  site_url: string;
   scopes: string;
   token_type: string;
   expires_at: string | null;
@@ -731,6 +733,38 @@ export async function ensureSocialConnection(clientId: string, platform: string)
   const created = (await all<SocialConnection>("SELECT * FROM social_connections WHERE id = ?", [id]))[0];
   if (!created) throw new Error("Could not create the social connection record.");
   return created;
+}
+
+export type WordpressConnectInput = {
+  client_id: string;
+  site_url: string;
+  username: string;
+  app_password: string;
+};
+
+export type WordpressConnectResult = {
+  ok: boolean;
+  connection: SocialConnection;
+  site_name: string;
+  user: string;
+};
+
+/** Connect a self-hosted WordPress site with an Application Password. */
+export async function connectWordpressBasic(input: WordpressConnectInput): Promise<WordpressConnectResult> {
+  const res = await backendFetch("/api/wordpress/connect", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return (await res.json()) as WordpressConnectResult;
+}
+
+/** Verify self-hosted credentials without saving them. */
+export async function testWordpressBasic(input: Omit<WordpressConnectInput, "client_id"> & { client_id?: string }) {
+  const res = await backendFetch("/api/wordpress/test", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return (await res.json()) as { ok: boolean; site_name: string; user: string; rest_base: string };
 }
 
 /** Create a calendar owned by a client. It references the Global Calendar (no copies). */
@@ -1031,7 +1065,7 @@ export type WordpressResult = {
   local_status: string;
 };
 
-/** Create a WordPress.com draft for a locally saved article (idempotent). */
+/** Create a WordPress draft for a locally saved article (idempotent). */
 export async function saveWordpressDraft(postId: string): Promise<WordpressResult> {
   const res = await backendFetch("/api/wordpress/draft", {
     method: "POST",
@@ -1040,7 +1074,7 @@ export async function saveWordpressDraft(postId: string): Promise<WordpressResul
   return (await res.json()) as WordpressResult;
 }
 
-/** Publish a WordPress.com article now, or promote an existing draft. */
+/** Publish a WordPress article now, or promote an existing draft. */
 export async function publishWordpressNow(postId: string): Promise<WordpressResult> {
   const res = await backendFetch("/api/wordpress/publish-now", {
     method: "POST",

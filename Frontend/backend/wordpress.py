@@ -1,31 +1,42 @@
-"""WordPress.com REST API adapter.
+"""WordPress REST API adapter for WordPress.com and self-hosted sites.
 
-Everything here talks only to https://public-api.wordpress.com. Tokens are
-received from backend.oauth (encrypted store) and are never logged or stored in
-SQLite. Publishing is deliberately conservative: a post is created once and its
-external id is persisted so a restart cannot create a duplicate.
+Two auth kinds share one publisher:
+
+* ``oauth`` - WordPress.com Bearer token, base
+  ``https://public-api.wordpress.com/wp/v2/sites/{site_id}``
+* ``basic`` - self-hosted Application Password, base discovered from
+  ``/wp-json/wp/v2`` or ``/?rest_route=/wp/v2``.
+
+Credentials are supplied by backend.oauth from secrets_store. They are never
+logged or written to SQLite. A created post id is persisted by the caller so a
+restart cannot create a duplicate.
 """
 
 from __future__ import annotations
 
+import base64
+import ipaddress
 import json
 import mimetypes
 import re
-import uuid
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import timezone
 from pathlib import Path
 
-from . import config
+from . import config, secrets_store
 
-API_BASE = "https://public-api.wordpress.com/rest/v1.1"
+WPCOM_API = "https://public-api.wordpress.com"
+WPCOM_V11 = f"{WPCOM_API}/rest/v1.1"
+WPCOM_V2 = f"{WPCOM_API}/wp/v2"
 USER_AGENT = "SocialAI-Studio/1.0"
 HTTP_TIMEOUT_SECONDS = 30
 MAX_TAGS = 10
 MAX_CATEGORIES = 5
 IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class PublishError(Exception):
@@ -41,107 +52,204 @@ class PublishError(Exception):
         self.http_status = http_status
 
 
+# ---------- connection secrets / auth ----------
+
+def basic_secret_key(connection_id: str) -> str:
+    return f"wp-basic:{connection_id}"
+
+
+def save_basic_credentials(connection_id: str, username: str, app_password: str) -> None:
+    secrets_store.set_key(
+        basic_secret_key(connection_id),
+        json.dumps({"username": username, "app_password": app_password}),
+    )
+
+
+def load_basic_credentials(connection_id: str) -> dict:
+    raw = secrets_store.get_key(basic_secret_key(connection_id))
+    if not raw:
+        raise PublishError("auth", "The WordPress Application Password is missing on this PC. Connect the site again.")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise PublishError("auth", "The stored WordPress credentials are unreadable. Connect the site again.") from None
+    username = str(data.get("username") or "").strip()
+    password = str(data.get("app_password") or "").strip()
+    if not username or not password:
+        raise PublishError("auth", "The stored WordPress credentials are incomplete. Connect the site again.")
+    return {"username": username, "app_password": password}
+
+
+def clear_basic_credentials(connection_id: str) -> None:
+    secrets_store.set_key(basic_secret_key(connection_id), "")
+
+
+def _basic_header(username: str, app_password: str) -> str:
+    token = base64.b64encode(f"{username}:{app_password}".encode("utf-8")).decode("ascii")
+    return f"Basic {token}"
+
+
+def _headers(auth: dict) -> dict:
+    kind = str(auth.get("kind") or "oauth")
+    if kind == "basic":
+        username = str(auth.get("username") or "")
+        password = str(auth.get("app_password") or "")
+        if not username or not password:
+            raise PublishError("auth", "The WordPress Application Password is missing. Connect the site again.")
+        authorization = _basic_header(username, password)
+    else:
+        token = str(auth.get("access_token") or "")
+        if not token:
+            raise PublishError("auth", "The WordPress.com token is missing. Reconnect the account.")
+        authorization = f"Bearer {token}"
+    return {
+        "Authorization": authorization,
+        "Accept": "application/json",
+        "User-Agent": USER_AGENT,
+    }
+
+
 def _short(raw: bytes) -> str:
     text = raw.decode("utf-8", "replace").strip().replace("\n", " ")
     return text[:300] + ("…" if len(text) > 300 else "")
 
 
-def _classify_http(status: int, raw: bytes = b"") -> PublishError:
+def _classify_http(status: int, raw: bytes = b"", context: str = "request") -> PublishError:
     detail = _short(raw)
     suffix = f" {detail}" if detail and detail not in {"{}", "[]"} else ""
     if status == 401:
         return PublishError(
             "auth",
-            "WordPress.com rejected the access token. Reconnect the WordPress.com account." + suffix,
+            "WordPress rejected the credentials. Reconnect WordPress.com or re-enter the Application Password."
+            + suffix,
             status,
         )
     if status == 403:
         return PublishError(
             "permission",
-            "WordPress.com refused permission. The connected account needs permission to publish posts and media on this site."
+            "WordPress refused permission. Use an Editor/Author account that can publish posts and upload media."
             + suffix,
             status,
         )
     if status == 404:
+        if context == "base":
+            message = "WordPress REST API is disabled or blocked."
+        elif context == "post":
+            message = "That post no longer exists on WordPress."
+        else:
+            message = "WordPress could not find that site or resource."
+        return PublishError("permanent", message + suffix, status)
+    if status == 413:
         return PublishError(
             "permanent",
-            "WordPress.com could not find that site or post. Choose the site again in the connection settings."
-            + suffix,
+            "WordPress rejected the image because it is too large for this site or its hosting plan." + suffix,
             status,
         )
     if status == 429 or status >= 500 or status in {408, 425}:
         return PublishError(
             "transient",
-            "WordPress.com is temporarily unavailable or rate-limited. This will be retried." + suffix,
+            "WordPress is temporarily unavailable or rate-limited. This will be retried." + suffix,
             status,
         )
-    return PublishError("permanent", f"WordPress.com rejected the request (HTTP {status})." + suffix, status)
+    return PublishError("permanent", f"WordPress rejected the request (HTTP {status})." + suffix, status)
 
 
 def _api_error(payload: dict, status: int) -> PublishError | None:
-    if not payload.get("error"):
+    code = str(payload.get("code") or payload.get("error") or "").strip().lower()
+    if not code:
         return None
-    code = str(payload.get("error") or "").lower()
     message = str(payload.get("message") or payload.get("error_description") or code or "Unknown error")
-    if code in {"unauthorized", "authorization_required", "invalid_token"}:
-        return PublishError("auth", f"WordPress.com authorization failed: {message}", status)
-    if code in {"forbidden", "insufficient_scope", "unauthorized_access"}:
-        return PublishError("permission", f"WordPress.com permission was denied: {message}", status)
+    if code in {"rest_forbidden", "forbidden", "insufficient_scope", "unauthorized_access"}:
+        return PublishError("permission", f"WordPress permission was denied: {message}", status)
+    if code in {"rest_cannot_create", "rest_cannot_edit", "rest_cannot_publish"}:
+        return PublishError("permission", f"WordPress permission was denied: {message}", status)
+    if code in {"unauthorized", "authorization_required", "invalid_token", "rest_not_logged_in"}:
+        return PublishError("auth", f"WordPress authorization failed: {message}", status)
+    if code in {"rest_no_route", "rest_invalid_handler"}:
+        return PublishError("permanent", f"WordPress REST API is disabled or blocked: {message}", status)
+    if code in {"rest_post_invalid_id"}:
+        return PublishError("permanent", f"That post no longer exists on WordPress: {message}", status)
     if status == 429 or status >= 500:
-        return PublishError("transient", f"WordPress.com is temporarily unavailable: {message}", status)
-    return PublishError("permanent", f"WordPress.com rejected the request: {message}", status)
+        return PublishError("transient", f"WordPress is temporarily unavailable: {message}", status)
+    return PublishError("permanent", f"WordPress rejected the request: {message}", status)
 
 
-def _request(
+def _request_json(
     url: str,
-    access_token: str,
+    auth: dict,
     *,
     data: bytes | None = None,
     content_type: str | None = None,
     method: str = "GET",
-) -> dict:
-    headers = {
-        "Authorization": f"Bearer {access_token}",
-        "Accept": "application/json",
-        "User-Agent": USER_AGENT,
-    }
+    context: str = "request",
+    extra_headers: dict | None = None,
+) -> dict | list:
+    headers = _headers(auth)
     if content_type:
         headers["Content-Type"] = content_type
+    if extra_headers:
+        headers.update(extra_headers)
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as response:
             raw = response.read(4_000_000)
     except urllib.error.HTTPError as e:
-        raise _classify_http(e.code, e.read(4000)) from None
+        raw = e.read(4000)
+        api_error = _api_error_from_raw(raw, e.code)
+        if api_error:
+            raise api_error from None
+        raise _classify_http(e.code, raw, context) from None
     except urllib.error.URLError as e:
-        raise PublishError("transient", f"Could not reach WordPress.com: {e.reason}. This will be retried.") from None
+        raise PublishError("transient", f"Could not reach WordPress: {e.reason}. This will be retried.") from None
     except TimeoutError:
-        raise PublishError("transient", "WordPress.com did not answer in time. This will be retried.") from None
+        raise PublishError("transient", "WordPress did not answer in time. This will be retried.") from None
     text = raw.decode("utf-8", "replace")
+    if not text.strip():
+        return {}
     try:
         payload = json.loads(text)
     except ValueError:
-        raise PublishError("permanent", "WordPress.com returned a response that was not JSON.") from None
+        raise PublishError("permanent", "WordPress returned a response that was not JSON.") from None
     if not isinstance(payload, dict):
-        raise PublishError("permanent", "WordPress.com returned an unexpected response.")
+        if isinstance(payload, list):
+            return payload
+        raise PublishError("permanent", "WordPress returned an unexpected response.")
     api_error = _api_error(payload, 200)
     if api_error:
         raise api_error
     return payload
 
 
-def _request_form(url: str, access_token: str, form: dict[str, str], method: str = "POST") -> dict:
-    return _request(
+def _api_error_from_raw(raw: bytes, status: int) -> PublishError | None:
+    try:
+        payload = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    return _api_error(payload, status) if isinstance(payload, dict) else None
+
+
+def _json_request(url: str, auth: dict, payload: dict, method: str = "POST", context: str = "request") -> dict:
+    return _request_json(
         url,
-        access_token,
-        data=urllib.parse.urlencode(form).encode("utf-8"),
-        content_type="application/x-www-form-urlencoded; charset=utf-8",
+        auth,
+        data=json.dumps(payload).encode("utf-8"),
+        content_type="application/json; charset=utf-8",
         method=method,
+        context=context,
     )
 
 
-def _site_url(site: str, suffix: str) -> str:
-    return f"{API_BASE}/sites/{urllib.parse.quote(str(site), safe='')}/{suffix}"
+def auth_base(auth: dict) -> str:
+    base = str(auth.get("base") or auth.get("rest_base") or "").rstrip("/")
+    if base:
+        return base
+    if str(auth.get("kind") or "oauth") == "oauth":
+        site_id = str(auth.get("site_id") or "").strip()
+        if not site_id:
+            raise PublishError("permanent", "Choose a WordPress.com site before publishing.")
+        return f"{WPCOM_V2}/sites/{urllib.parse.quote(site_id, safe='')}"
+    site_url = normalize_site_url(str(auth.get("site_url") or ""))
+    return site_url + "/wp-json/wp/v2"
 
 
 def domain_of(url: str) -> str:
@@ -151,8 +259,129 @@ def domain_of(url: str) -> str:
         return url
 
 
+# ---------- self-hosted discovery ----------
+
+def normalize_site_url(raw: str) -> str:
+    value = (raw or "").strip()
+    if not value:
+        raise PublishError("permanent", "Enter the site URL.")
+    if "://" not in value:
+        value = "https://" + value
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:
+        raise PublishError("permanent", "Enter a valid site URL.") from None
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        raise PublishError("permanent", "Enter a valid http(s) site URL.")
+    if parts.username or parts.password:
+        raise PublishError("permanent", "Do not put credentials in the site URL.")
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise PublishError("permanent", "Enter a valid site URL.")
+    if parts.scheme == "http" and host not in LOCAL_HOSTS:
+        raise PublishError("permanent", "Self-hosted WordPress needs HTTPS. HTTP is allowed only for localhost development.")
+    if host not in LOCAL_HOSTS:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            infos = []
+        for info in infos:
+            address = info[4][0]
+            try:
+                ip = ipaddress.ip_address(address)
+            except ValueError:
+                continue
+            if ip.is_link_local or str(ip) == "169.254.169.254":
+                raise PublishError("permanent", "That host is not allowed. Use the site's public hostname.")
+    path = parts.path.rstrip("/")
+    lowered = path.lower()
+    for suffix in ("/wp-json/wp/v2", "/wp-json", "/wp/v2"):
+        if lowered.endswith(suffix):
+            path = path[: -len(suffix)].rstrip("/")
+            break
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc.lower(), path, "", ""))
+
+
+def rest_base_candidates(site_url: str) -> list[str]:
+    return [f"{site_url}/wp-json/wp/v2", f"{site_url}/?rest_route=/wp/v2"]
+
+
+def _api_url(base: str, path: str, query: dict | None = None) -> str:
+    """Join a REST base and path, keeping ?rest_route= bases valid."""
+    url = f"{base.rstrip('/')}/{path.lstrip('/')}"
+    if query:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(query)
+    return url
+
+
+def _rest_root(base: str) -> str:
+    if "rest_route=" in base:
+        before, _, _ = base.partition("?rest_route=")
+        return before + "?rest_route=/"
+    return base.rsplit("/wp/v2", 1)[0] + "/wp-json/"
+
+
+def site_name_for(site_url: str, base: str, username: str, app_password: str) -> str:
+    auth = {"kind": "basic", "username": username, "app_password": app_password, "base": base}
+    try:
+        payload = _request_json(_rest_root(base), auth)
+        name = str(payload.get("name") or "").strip()
+        if name:
+            return name
+    except PublishError:
+        pass
+    return domain_of(site_url)
+
+
+def discover_basic(site_url_raw: str, username: str, app_password: str) -> dict:
+    """Verify Application Password credentials and find the REST base."""
+    site_url = normalize_site_url(site_url_raw)
+    username = (username or "").strip()
+    app_password = (app_password or "").strip()
+    if not username:
+        raise PublishError("permanent", "Enter the WordPress username.")
+    if not app_password:
+        raise PublishError("permanent", "Enter the WordPress Application Password.")
+    last: PublishError | None = None
+    for base in rest_base_candidates(site_url):
+        auth = {"kind": "basic", "username": username, "app_password": app_password, "base": base}
+        try:
+            me = _request_json(_api_url(base, "users/me", {"context": "edit"}), auth, context="base")
+        except PublishError as e:
+            last = e
+            if e.http_status == 404:
+                continue
+            raise
+        user_id = str(me.get("id") or "").strip()
+        slug = str(me.get("slug") or username).strip()
+        if not user_id:
+            raise PublishError("permission", "WordPress did not return the authenticated user. Use an Editor or Author account.")
+        return {
+            "site_url": site_url,
+            "rest_base": base,
+            "site_name": site_name_for(site_url, base, username, app_password),
+            "user_id": user_id,
+            "username": str(me.get("name") or slug or username),
+        }
+    if last and last.kind in {"auth", "permission"}:
+        raise last
+    raise PublishError("permanent", "WordPress REST API is disabled or blocked.", 404)
+
+
+def test_basic(site_url: str, username: str, app_password: str) -> dict:
+    found = discover_basic(site_url, username, app_password)
+    return {
+        "site_name": found["site_name"],
+        "user": found["username"],
+        "rest_base": found["rest_base"],
+        "site_url": found["site_url"],
+    }
+
+
+# ---------- WordPress.com site listing ----------
+
 def normalize_sites(payload: dict) -> list[dict]:
-    """Return a stable, deduplicated [{site_id, url, name}] list."""
+    """Return a stable, deduplicated [{site_id, url, name, domain}] list."""
     raw = payload.get("sites") if isinstance(payload.get("sites"), list) else []
     seen: set[str] = set()
     sites: list[dict] = []
@@ -171,9 +400,11 @@ def normalize_sites(payload: dict) -> list[dict]:
 
 
 def list_sites(access_token: str) -> list[dict]:
-    data = _request(f"{API_BASE}/me/sites?fields=ID,URL,name", access_token)
+    data = _request_json(f"{WPCOM_V11}/me/sites?fields=ID,URL,name", {"kind": "oauth", "access_token": access_token})
     return normalize_sites(data)
 
+
+# ---------- terms ----------
 
 def _clean_names(values) -> list[str]:
     if isinstance(values, str):
@@ -198,43 +429,88 @@ def term_names(values, limit: int) -> list[str]:
     return _clean_names(values)[:limit]
 
 
-def _resolve_kind(access_token: str, site: str, kind: str, names: list[str]) -> list[str]:
-    """Resolve term names to ids, creating missing terms on the site.
-
-    WordPress.com stores tags and categories by id, so a publish needs this
-    lookup. Limits are enforced by the caller (10 tags, 5 categories).
-    """
+def _resolve_kind(auth: dict, kind: str, names: list[str]) -> list[str]:
+    """Resolve term names to ids, creating missing terms on the site."""
     if not names:
         return []
-    data = _request(_site_url(site, f"{kind}?number=100"), access_token)
-    rows = data.get(kind) if isinstance(data.get(kind), list) else []
-    by_name: dict[str, str] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        name = str(row.get("name") or "").strip()
-        term_id = row.get("ID") or row.get("id")
-        if name and term_id not in (None, ""):
-            by_name[name.casefold()] = str(term_id)
-
+    base = auth_base(auth)
     ids: list[str] = []
     singular = "tag" if kind == "tags" else "category"
     for name in names:
-        term_id = by_name.get(name.casefold())
+        query = {"search": name, "per_page": 100}
+        rows = _request_json(_api_url(base, kind, query), auth)
+        found = rows.get(kind) if isinstance(rows, dict) else rows
+        match = None
+        for row in found if isinstance(found, list) else []:
+            if isinstance(row, dict) and str(row.get("name") or "").casefold() == name.casefold():
+                match = row
+                break
+        if match is None:
+            try:
+                match = _json_request(_api_url(base, kind), auth, {"name": name})
+            except PublishError as e:
+                if e.kind == "permission":
+                    raise PublishError(
+                        "permission",
+                        f"WordPress refused permission to create the {singular} “{name}”.",
+                        e.http_status,
+                    ) from None
+                raise
+        term_id = str((match or {}).get("id") or (match or {}).get("ID") or "").strip()
         if not term_id:
-            created = _request_form(_site_url(site, f"{kind}/new"), access_token, {"name": name})
-            term = created.get(singular) if isinstance(created.get(singular), dict) else created
-            term_id = str((term or {}).get("ID") or (term or {}).get("id") or "").strip()
-            if not term_id:
-                raise PublishError("permanent", f"WordPress.com did not return an id for the {singular} “{name}”.")
-            by_name[name.casefold()] = term_id
-        ids.append(term_id)
+            raise PublishError("permanent", f"WordPress did not return an id for the {singular} “{name}”.")
+        if term_id not in ids:
+            ids.append(term_id)
     return ids
 
 
+# ---------- posts ----------
+
+def _post_payload(
+    *,
+    title: str,
+    content: str,
+    excerpt: str = "",
+    slug: str = "",
+    status: str = "publish",
+    date_gmt: str | None = None,
+    featured_media: str | None = None,
+    tag_ids: list[str] | None = None,
+    category_ids: list[str] | None = None,
+) -> dict:
+    payload: dict = {
+        "title": title,
+        "content": content,
+        "excerpt": (excerpt or "").strip(),
+        "status": status,
+    }
+    if slug:
+        payload["slug"] = slug
+    if status == "future" and date_gmt:
+        payload["date_gmt"] = date_gmt
+    if featured_media:
+        payload["featured_media"] = int(featured_media) if str(featured_media).isdigit() else featured_media
+    if tag_ids:
+        payload["tags"] = [int(v) if str(v).isdigit() else v for v in tag_ids]
+    if category_ids:
+        payload["categories"] = [int(v) if str(v).isdigit() else v for v in category_ids]
+    return payload
+
+
+def _post_result(post: dict, fallback_status: str, fallback_id: str = "") -> dict:
+    post_id = str(post.get("id") or post.get("ID") or fallback_id).strip()
+    if not post_id:
+        raise PublishError("permanent", "WordPress created a post but did not return its id.")
+    return {
+        "post_id": post_id,
+        "status": str(post.get("status") or fallback_status),
+        "url": str(post.get("link") or post.get("URL") or post.get("url") or ""),
+        "date_gmt": str(post.get("date_gmt") or ""),
+    }
+
+
 def create_post(
-    access_token: str,
-    site: str,
+    auth: dict,
     *,
     title: str,
     content: str,
@@ -246,7 +522,7 @@ def create_post(
     date_gmt: str | None = None,
     featured_media: str | None = None,
 ) -> dict:
-    """Create one WordPress.com post and return {post_id, status, url}."""
+    """Create one WordPress post and return {post_id, status, url, date_gmt}."""
     title = (title or "").strip()
     content = (content or "").strip()
     if not title:
@@ -257,41 +533,25 @@ def create_post(
         raise PublishError("permanent", "Unsupported WordPress post status.")
     if status == "future" and not date_gmt:
         raise PublishError("permanent", "A future WordPress post needs a scheduled time.")
-
-    tag_ids = _resolve_kind(access_token, site, "tags", term_names(tags, MAX_TAGS))
-    category_ids = _resolve_kind(access_token, site, "categories", term_names(categories, MAX_CATEGORIES))
-    form: dict[str, str] = {
-        "title": title,
-        "content": content,
-        "excerpt": (excerpt or "").strip(),
-        "status": status,
-    }
-    if slug:
-        form["slug"] = slug
-    if tag_ids:
-        form["tags"] = ",".join(tag_ids)
-    if category_ids:
-        form["categories"] = ",".join(category_ids)
-    if status == "future" and date_gmt:
-        form["date_gmt"] = date_gmt
-    if featured_media:
-        form["featured_media"] = str(featured_media)
-
-    data = _request_form(_site_url(site, "posts/new"), access_token, form)
-    post = data.get("post") if isinstance(data.get("post"), dict) else data
-    post_id = str((post or {}).get("ID") or (post or {}).get("id") or "").strip()
-    if not post_id:
-        raise PublishError("permanent", "WordPress.com created a post but did not return its id.")
-    return {
-        "post_id": post_id,
-        "status": str((post or {}).get("status") or status),
-        "url": str((post or {}).get("URL") or (post or {}).get("url") or ""),
-    }
+    tag_ids = _resolve_kind(auth, "tags", term_names(tags, MAX_TAGS))
+    category_ids = _resolve_kind(auth, "categories", term_names(categories, MAX_CATEGORIES))
+    payload = _post_payload(
+        title=title,
+        content=content,
+        excerpt=excerpt,
+        slug=slug,
+        status=status,
+        date_gmt=date_gmt,
+        featured_media=featured_media,
+        tag_ids=tag_ids,
+        category_ids=category_ids,
+    )
+    post = _json_request(_api_url(auth_base(auth), "posts"), auth, payload)
+    return _post_result(post, status)
 
 
 def update_post(
-    access_token: str,
-    site: str,
+    auth: dict,
     post_id: str,
     *,
     status: str,
@@ -304,39 +564,40 @@ def update_post(
     date_gmt: str | None = None,
     featured_media: str | None = None,
 ) -> dict:
-    """Update an existing WordPress.com post without creating a second one."""
-    form: dict[str, str] = {"status": status}
+    """Update an existing WordPress post without creating a second one."""
+    payload: dict = {"status": status}
     if title is not None:
-        form["title"] = title
+        payload["title"] = title
     if content is not None:
-        form["content"] = content
+        payload["content"] = content
     if excerpt is not None:
-        form["excerpt"] = excerpt
+        payload["excerpt"] = excerpt
     if slug is not None:
-        form["slug"] = slug
+        payload["slug"] = slug
     if date_gmt:
-        form["date_gmt"] = date_gmt
+        payload["date_gmt"] = date_gmt
     if featured_media:
-        form["featured_media"] = str(featured_media)
+        payload["featured_media"] = int(featured_media) if str(featured_media).isdigit() else featured_media
     if tags is not None:
-        ids = _resolve_kind(access_token, site, "tags", term_names(tags, MAX_TAGS))
+        ids = _resolve_kind(auth, "tags", term_names(tags, MAX_TAGS))
         if ids:
-            form["tags"] = ",".join(ids)
+            payload["tags"] = [int(v) if str(v).isdigit() else v for v in ids]
     if categories is not None:
-        ids = _resolve_kind(access_token, site, "categories", term_names(categories, MAX_CATEGORIES))
+        ids = _resolve_kind(auth, "categories", term_names(categories, MAX_CATEGORIES))
         if ids:
-            form["categories"] = ",".join(ids)
-    data = _request_form(_site_url(site, f"posts/{urllib.parse.quote(str(post_id), safe='')}"), access_token, form)
-    post = data.get("post") if isinstance(data.get("post"), dict) else data
-    return {
-        "post_id": str((post or {}).get("ID") or (post or {}).get("id") or post_id),
-        "status": str((post or {}).get("status") or status),
-        "url": str((post or {}).get("URL") or (post or {}).get("url") or ""),
-    }
+            payload["categories"] = [int(v) if str(v).isdigit() else v for v in ids]
+    url = _api_url(auth_base(auth), f"posts/{urllib.parse.quote(str(post_id), safe='')}")
+    post = _json_request(url, auth, payload, context="post")
+    return _post_result(post, status, str(post_id))
 
 
-def fetch_post_status(access_token: str, site: str, post_id: str) -> dict:
-    data = _request(_site_url(site, f"posts/{urllib.parse.quote(str(post_id), safe='')}?fields=ID,status,URL"), access_token)
+def _fetch_post_raw(auth: dict, post_id: str) -> dict:
+    url = _api_url(auth_base(auth), f"posts/{urllib.parse.quote(str(post_id), safe='')}", {"context": "edit"})
+    return _request_json(url, auth, context="post")
+
+
+def fetch_post_status(auth: dict, post_id: str) -> dict:
+    data = _fetch_post_raw(auth, post_id)
     raw = str(data.get("status") or "").strip().lower()
     mapped = {
         "publish": "published",
@@ -350,12 +611,15 @@ def fetch_post_status(access_token: str, site: str, post_id: str) -> dict:
     return {
         "status": mapped,
         "raw_status": raw,
-        "url": str(data.get("URL") or data.get("url") or ""),
+        "url": str(data.get("link") or data.get("URL") or data.get("url") or ""),
+        "date_gmt": str(data.get("date_gmt") or ""),
     }
 
 
-def upload_media(access_token: str, site: str, path: Path, mime: str = "") -> dict:
-    """Upload one image and return {media_id, url}."""
+# ---------- media ----------
+
+def upload_media(auth: dict, path: Path, mime: str = "") -> dict:
+    """Upload one image as raw binary and return {media_id, url}."""
     file_path = Path(path)
     if not file_path.is_file():
         raise PublishError("permanent", "The featured image file is missing from local storage.")
@@ -365,28 +629,21 @@ def upload_media(access_token: str, site: str, path: Path, mime: str = "") -> di
     data = file_path.read_bytes()
     if not data:
         raise PublishError("permanent", "The featured image file is empty.")
-    boundary = f"----SocialAI{uuid.uuid4().hex}"
     safe_name = re.sub(r'[^A-Za-z0-9._-]+', "_", file_path.name) or "image"
-    body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="media[]"; filename="{safe_name}"\r\n'
-        f"Content-Type: {mime}\r\n\r\n"
-    ).encode("utf-8") + data + f"\r\n--{boundary}--\r\n".encode("utf-8")
-    payload = _request(
-        _site_url(site, "media/new"),
-        access_token,
-        data=body,
-        content_type=f"multipart/form-data; boundary={boundary}",
+    payload = _request_json(
+        _api_url(auth_base(auth), "media"),
+        auth,
+        data=data,
+        content_type=mime,
         method="POST",
+        extra_headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
     )
-    media = payload.get("media")
-    item = media[0] if isinstance(media, list) and media else media if isinstance(media, dict) else payload
-    media_id = str((item or {}).get("ID") or (item or {}).get("id") or "").strip()
+    media_id = str(payload.get("id") or payload.get("ID") or "").strip()
     if not media_id:
-        raise PublishError("permission", "WordPress.com did not accept the featured image. Check media upload permission for this site.")
+        raise PublishError("permission", "WordPress did not accept the featured image. Check media upload permission for this site.")
     return {
         "media_id": media_id,
-        "url": str((item or {}).get("URL") or (item or {}).get("url") or ""),
+        "url": str(payload.get("source_url") or payload.get("URL") or payload.get("url") or ""),
     }
 
 

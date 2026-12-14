@@ -225,7 +225,18 @@ describe("local SQLite schema", () => {
   it("stores WordPress article fields, selected sites and permission failures", async () => {
     const db = await freshDb();
     db.run("INSERT INTO clients(id, name) VALUES ('cl1','Acme')");
-    db.run("INSERT INTO social_connections(id, client_id, platform, status, external_id) VALUES ('s1','cl1','wordpress','connected','123')");
+    db.run(
+      "INSERT INTO social_connections(id, client_id, platform, status, external_id) VALUES ('s1','cl1','wordpress','connected','123')",
+    );
+    expect(sqlAll<{ auth_kind: string; site_url: string }>(db, "SELECT auth_kind, site_url FROM social_connections WHERE id='s1'")[0]).toEqual({
+      auth_kind: "oauth",
+      site_url: "",
+    });
+    sqlRun(db, "UPDATE social_connections SET auth_kind='basic', site_url='https://acme.example' WHERE id='s1'");
+    expect(sqlAll<{ auth_kind: string; site_url: string }>(db, "SELECT auth_kind, site_url FROM social_connections WHERE id='s1'")[0]).toEqual({
+      auth_kind: "basic",
+      site_url: "https://acme.example",
+    });
     db.run("INSERT INTO wordpress_sites(connection_id, site_id, url, name) VALUES ('s1','123','https://acme.example','Acme')");
     db.run(
       "INSERT INTO posts(id, client_id, platform, body, status, title, description, excerpt, slug, categories, seo_title, seo_description) " +

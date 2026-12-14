@@ -474,16 +474,18 @@ def _save_wordpress_sites(conn, connection_id: str, sites: list[dict]) -> None:
 
 def _wordpress_site_page(token: str, sites: list[dict]) -> str:
     rows = []
+    safe_token = html.escape(token, quote=True)
     for site in sites:
         url = str(site.get("url") or "")
         name = html.escape(str(site.get("name") or url))
         domain = html.escape(str(site.get("domain") or ""))
-        link = "/api/oauth/wordpress/select?" + urllib.parse.urlencode(
-            {"token": token, "site_id": str(site.get("site_id") or "")}
-        )
+        site_id = html.escape(str(site.get("site_id") or ""), quote=True)
         rows.append(
-            f'<li><a href="{html.escape(link)}"><strong>{name}</strong>'
-            f'<span>{domain or html.escape(url)}</span></a></li>'
+            f'<li><form method="post" action="/api/oauth/wordpress/select">'
+            f'<input type="hidden" name="token" value="{safe_token}">'
+            f'<input type="hidden" name="site_id" value="{site_id}">'
+            f'<button type="submit"><strong>{name}</strong>'
+            f'<span>{domain or html.escape(url)}</span></button></form></li>'
         )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -495,14 +497,15 @@ def _wordpress_site_page(token: str, sites: list[dict]) -> str:
   h1 {{ font-size:1.35rem; margin:0 0 .4rem; }}
   p {{ margin:0 0 1rem; color:#4b5563; line-height:1.5; }}
   ul {{ list-style:none; margin:0; padding:0; display:grid; gap:.6rem; }}
-  a {{ display:flex; flex-direction:column; gap:.15rem; padding:.9rem 1rem; border:1px solid #e5e7eb;
-       border-radius:.75rem; color:#111827; text-decoration:none; }}
-  a:hover {{ border-color:#2563eb; background:#eff6ff; }}
+  form {{ margin:0; }}
+  button {{ display:flex; flex-direction:column; gap:.15rem; width:100%; padding:.9rem 1rem; border:1px solid #e5e7eb;
+       border-radius:.75rem; color:#111827; background:#fff; text-align:left; font:inherit; cursor:pointer; }}
+  button:hover {{ border-color:#2563eb; background:#eff6ff; }}
   span {{ color:#6b7280; font-size:.85rem; }}
 </style></head>
 <body><main>
   <h1>Choose a WordPress.com site</h1>
-  <p>This authorization can publish to more than one site. Pick the site for this client. The link works once and expires in 10 minutes.</p>
+  <p>This authorization can publish to more than one site. Pick the site for this client. The choice works once and expires in 10 minutes.</p>
   <ul>{''.join(rows)}</ul>
 </main></body></html>"""
 
@@ -529,6 +532,7 @@ def _finish_wordpress_connect(conn, connection_id: str, token: dict) -> tuple[in
         return 400, _page(False, "No WordPress.com site found", message)
 
     _save_wordpress_sites(conn, connection_id, sites)
+    wordpress.clear_basic_credentials(connection_id)
     if len(sites) == 1:
         site = sites[0]
         _mark_connected(
@@ -541,6 +545,8 @@ def _finish_wordpress_connect(conn, connection_id: str, token: dict) -> tuple[in
                 "display_name": site["name"],
                 "handle": site["url"],
             },
+            auth_kind="oauth",
+            site_url="",
         )
         return 200, _page(
             True,
@@ -573,6 +579,9 @@ def select_wordpress_site(conn, token: str, site_id: str) -> tuple[int, str]:
             raise OAuthError("That connection is not a WordPress.com connection.")
     except OAuthError as e:
         return 400, _page(False, "Connection missing", str(e))
+    from . import wordpress  # local import avoids a module cycle
+
+    wordpress.clear_basic_credentials(connection_id)
     _mark_connected(
         conn,
         connection_id,
@@ -583,6 +592,8 @@ def select_wordpress_site(conn, token: str, site_id: str) -> tuple[int, str]:
             "display_name": site["name"],
             "handle": site["url"],
         },
+        auth_kind="oauth",
+        site_url="",
     )
     return 200, _page(
         True,
@@ -773,7 +784,16 @@ def _mark_error(conn, connection_id: str, message: str) -> None:
         )
 
 
-def _mark_connected(conn, connection_id: str, platform: str, token: dict, profile: dict) -> None:
+def _mark_connected(
+    conn,
+    connection_id: str,
+    platform: str,
+    token: dict,
+    profile: dict,
+    *,
+    auth_kind: str = "oauth",
+    site_url: str = "",
+) -> None:
     current = _connection_row(conn, connection_id)
     display_name = str(profile.get("display_name") or current.get("display_name") or "")
     handle = str(profile.get("handle") or current.get("handle") or "")
@@ -783,12 +803,14 @@ def _mark_connected(conn, connection_id: str, platform: str, token: dict, profil
     with db._lock:
         conn.execute(
             "UPDATE social_connections SET status='connected', handle=?, display_name=?, external_id=?, "
-            "scopes=?, token_type=?, expires_at=?, connected_at=?, last_refreshed_at=?, last_error=NULL, updated_at=? "
-            "WHERE id=?",
+            "auth_kind=?, site_url=?, scopes=?, token_type=?, expires_at=?, connected_at=?, "
+            "last_refreshed_at=?, last_error=NULL, updated_at=? WHERE id=?",
             (
                 handle,
                 display_name,
                 external_id,
+                auth_kind,
+                site_url,
                 str(token.get("scope") or ""),
                 str(token.get("token_type") or "Bearer"),
                 token.get("expires_at"),
@@ -914,14 +936,36 @@ def valid_youtube_access(conn, connection_id: str) -> dict:
 
 
 def valid_wordpress_access(conn, connection_id: str) -> dict:
-    """Return the stored token and the selected WordPress.com site.
+    """Return the credentials the WordPress adapter should use.
 
-    WordPress.com tokens do not expire and there is no refresh token, so this
-    only verifies the token exists and that a site was chosen after OAuth.
+    WordPress.com uses a non-expiring OAuth token and a selected site id.
+    Self-hosted sites use an Application Password stored in the encrypted store.
     """
+    from . import wordpress  # local import avoids a module cycle
+
     connection = _connection_row(conn, connection_id)
     if str(connection.get("platform") or "") != "wordpress":
-        raise OAuthError("That connection is not a WordPress.com connection.")
+        raise OAuthError("That connection is not a WordPress connection.")
+    auth_kind = str(connection.get("auth_kind") or "oauth")
+    if auth_kind == "basic":
+        site_url = str(connection.get("site_url") or connection.get("external_id") or "").strip()
+        if not site_url:
+            raise OAuthError("No self-hosted WordPress site is configured. Connect the site again.")
+        try:
+            credentials = wordpress.load_basic_credentials(connection_id)
+            found = wordpress.discover_basic(site_url, credentials["username"], credentials["app_password"])
+        except wordpress.PublishError as e:
+            raise OAuthError(e.message) from None
+        return {
+            "kind": "basic",
+            "username": credentials["username"],
+            "app_password": credentials["app_password"],
+            "base": found["rest_base"],
+            "site_url": found["site_url"],
+            "site_id": found["site_url"],
+            "site_name": found["site_name"],
+        }
+
     token = _load_token(connection_id)
     if _token_expiring(token):
         raise OAuthError("WordPress.com access has expired. Reconnect the WordPress.com account.")
@@ -932,11 +976,82 @@ def valid_wordpress_access(conn, connection_id: str) -> dict:
     if not site_id:
         raise OAuthError("No WordPress.com site is selected for this client. Connect WordPress.com and choose a site.")
     return {
+        "kind": "oauth",
         "access_token": access_token,
+        "base": f"{wordpress.WPCOM_V2}/sites/{urllib.parse.quote(site_id, safe='')}",
         "site_id": site_id,
         "site_url": str(connection.get("handle") or ""),
         "site_name": str(connection.get("display_name") or ""),
     }
+
+
+def connect_wordpress_basic(conn, client_id: str, site_url: str, username: str, app_password: str) -> dict:
+    """Verify and store a self-hosted WordPress connection. Never returns secrets."""
+    from . import wordpress  # local import avoids a module cycle
+
+    with db._lock:
+        client = conn.execute("SELECT id FROM clients WHERE id = ?", (client_id,)).fetchone()
+        existing = conn.execute(
+            "SELECT id FROM social_connections WHERE client_id = ? AND platform = 'wordpress'",
+            (client_id,),
+        ).fetchone()
+    if not client:
+        raise OAuthError("Choose a client before connecting WordPress.")
+    try:
+        found = wordpress.discover_basic(site_url, username, app_password)
+    except wordpress.PublishError as e:
+        raise OAuthError(e.message) from None
+    connection_id = str(existing["id"]) if existing else str(uuid.uuid4())
+    now = now_iso()
+    wordpress.save_basic_credentials(connection_id, username.strip(), app_password.strip())
+    secrets_store.set_key(f"oauth-token:{connection_id}", "")
+    with db._lock:
+        if existing:
+            conn.execute(
+                "UPDATE social_connections SET status='connected', auth_kind='basic', handle=?, display_name=?, "
+                "external_id=?, site_url=?, scopes='', token_type='Basic', expires_at=NULL, connected_at=?, "
+                "last_refreshed_at=?, last_error=NULL, updated_at=? WHERE id=?",
+                (
+                    username.strip(),
+                    found["site_name"],
+                    found["site_url"],
+                    found["site_url"],
+                    now,
+                    now,
+                    now,
+                    connection_id,
+                ),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO social_connections(id,client_id,platform,status,auth_kind,handle,display_name,"
+                "external_id,site_url,scopes,token_type,connected_at,last_refreshed_at,created_at,updated_at) "
+                "VALUES (?,?,'wordpress','connected','basic',?,?,?,?,'','Basic',?,?,?,?)",
+                (
+                    connection_id,
+                    client_id,
+                    username.strip(),
+                    found["site_name"],
+                    found["site_url"],
+                    found["site_url"],
+                    now,
+                    now,
+                    now,
+                    now,
+                ),
+            )
+        row = conn.execute("SELECT * FROM social_connections WHERE id = ?", (connection_id,)).fetchone()
+    return {"ok": True, "connection": dict(row), "site_name": found["site_name"], "user": found["username"]}
+
+
+def test_wordpress_basic(site_url: str, username: str, app_password: str) -> dict:
+    from . import wordpress  # local import avoids a module cycle
+
+    try:
+        found = wordpress.test_basic(site_url, username, app_password)
+    except wordpress.PublishError as e:
+        raise OAuthError(e.message) from None
+    return {"ok": True, **found}
 
 
 
@@ -950,6 +1065,12 @@ def test_connection(conn, connection_id: str) -> dict:
             "display_name": access["site_name"],
             "handle": access["site_url"],
         }
+        if access.get("kind") == "basic":
+            with db._lock:
+                conn.execute(
+                    "UPDATE social_connections SET display_name=?, last_error=NULL, updated_at=? WHERE id=?",
+                    (access["site_name"], now_iso(), connection_id),
+                )
         return {"ok": True, "profile": profile}
     token = _load_token(connection_id)
     try:
@@ -962,13 +1083,16 @@ def test_connection(conn, connection_id: str) -> dict:
 
 
 def disconnect(conn, connection_id: str) -> dict:
+    from . import wordpress  # local import avoids a module cycle
+
     _connection_row(conn, connection_id)
     secrets_store.set_key(f"oauth-token:{connection_id}", "")
+    wordpress.clear_basic_credentials(connection_id)
     with db._lock:
         conn.execute(
             "UPDATE social_connections SET status='not_connected', handle='', display_name='', external_id=NULL, "
-            "scopes='', token_type='Bearer', expires_at=NULL, connected_at=NULL, last_refreshed_at=NULL, "
-            "last_error=NULL, updated_at=? WHERE id=?",
+            "auth_kind='oauth', site_url='', scopes='', token_type='Bearer', expires_at=NULL, connected_at=NULL, "
+            "last_refreshed_at=NULL, last_error=NULL, updated_at=? WHERE id=?",
             (now_iso(), connection_id),
         )
     return {"ok": True}
@@ -976,11 +1100,14 @@ def disconnect(conn, connection_id: str) -> dict:
 
 def cleanup_client(conn, client_id: str) -> int:
     """Delete encrypted tokens before a client is removed. Metadata rows cascade."""
+    from . import wordpress  # local import avoids a module cycle
+
     with db._lock:
         connections = conn.execute("SELECT id FROM social_connections WHERE client_id = ?", (client_id,)).fetchall()
         apps = conn.execute("SELECT id FROM social_oauth_apps WHERE client_id = ?", (client_id,)).fetchall()
     for row in connections:
         secrets_store.set_key(f"oauth-token:{row['id']}", "")
+        wordpress.clear_basic_credentials(row["id"])
     for row in apps:
         secrets_store.set_key(f"oauth-app:{row['id']}", "")
     # If the caller's metadata delete fails, do not leave a "connected" row.
@@ -1004,7 +1131,7 @@ def reconcile_connections(conn) -> int:
     try:
         with db._lock:
             connections = conn.execute(
-                "SELECT id FROM social_connections WHERE status = 'connected'"
+                "SELECT id, platform, auth_kind FROM social_connections WHERE status = 'connected'"
             ).fetchall()
             apps = conn.execute("SELECT id FROM social_oauth_apps WHERE has_client_secret = 1").fetchall()
     except Exception:  # noqa: BLE001 - older backups may not have these tables yet
@@ -1013,11 +1140,15 @@ def reconcile_connections(conn) -> int:
     changed = 0
     for row in connections:
         try:
-            present = bool(secrets_store.get_key(f"oauth-token:{row['id']}"))
-            message = "Stored token is missing on this PC. Reconnect the account."
+            if str(row["platform"]) == "wordpress" and str(row["auth_kind"] or "oauth") == "basic":
+                present = bool(secrets_store.get_key(f"wp-basic:{row['id']}"))
+                message = "Stored WordPress Application Password is missing on this PC. Connect the site again."
+            else:
+                present = bool(secrets_store.get_key(f"oauth-token:{row['id']}"))
+                message = "Stored token is missing on this PC. Reconnect the account."
         except Exception:  # noqa: BLE001 - unreadable is just as unusable
             present = False
-            message = "Stored token cannot be decrypted on this PC. Reconnect the account."
+            message = "Stored credentials cannot be decrypted on this PC. Reconnect the account."
         if present:
             continue
         with db._lock:

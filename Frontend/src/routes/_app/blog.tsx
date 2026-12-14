@@ -5,22 +5,33 @@ import { toast } from "sonner";
 import {
   BookOpen,
   CalendarClock,
+  CheckCircle2,
   CloudUpload,
   Eye,
   FileText,
+  Globe2,
+  KeyRound,
   Loader2,
   RefreshCw,
+  Server,
+  ShieldCheck,
   Sparkles,
   Upload,
+  Unplug,
 } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
+import { OAuthAppDialog } from "@/components/oauth-app-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { generateArticle, htmlToText, sanitizeArticleHtml, validateArticle, type Article } from "@/lib/article";
+import { backendFetch } from "@/lib/db/python";
 import { pad } from "@/lib/dates";
+import { envQuery } from "@/lib/hooks";
+import { OAUTH_PLATFORMS } from "@/lib/platform-oauth";
 import * as repo from "@/lib/repo";
 
 export const Route = createFileRoute("/_app/blog")({
@@ -70,12 +81,23 @@ function BlogPage() {
   const [tone, setTone] = useState("Helpful, clear and practical");
   const [keywords, setKeywords] = useState("");
   const [wordCount, setWordCount] = useState("900");
+  const [cta, setCta] = useState("");
+  const [brandContext, setBrandContext] = useState("");
+  const [language, setLanguage] = useState("English");
   const [article, setArticle] = useState<Article | null>(null);
+  const [approved, setApproved] = useState(false);
   const [postId, setPostId] = useState<string | null>(null);
   const [scheduledAt, setScheduledAt] = useState(localDateTime(15));
   const [image, setImage] = useState<File | null>(null);
   const [mediaId, setMediaId] = useState<string | null>(null);
   const [busy, setBusy] = useState<"generate" | "draft" | "publish" | "schedule" | null>(null);
+
+  const [appDialog, setAppDialog] = useState(false);
+  const [connBusy, setConnBusy] = useState<"oauth" | "basic" | "test" | "disconnect" | null>(null);
+  const [siteUrl, setSiteUrl] = useState("https://");
+  const [wpUser, setWpUser] = useState("");
+  const [appPassword, setAppPassword] = useState("");
+  const [testResult, setTestResult] = useState<string | null>(null);
 
   useEffect(() => {
     if (!clientId && clients[0]) setClientId(clients[0].id);
@@ -89,6 +111,9 @@ function BlogPage() {
   });
   const wordpressConnection = connections.find((c) => c.platform === "wordpress") ?? null;
   const siteReady = wordpressConnection?.status === "connected";
+  const { data: env } = useQuery(envQuery);
+  const isPython = env?.mode === "python";
+  const { data: apps = [] } = useQuery({ queryKey: ["social-oauth-apps"], queryFn: repo.listSocialOAuthApps });
   const { data: posts = [] } = useQuery({
     queryKey: ["blog-posts", clientId],
     queryFn: () => repo.listClientPosts(clientId),
@@ -102,6 +127,114 @@ function BlogPage() {
     setPostId(null);
     setImage(null);
     setMediaId(null);
+    setApproved(false);
+  }
+
+  const wordpressApp =
+    apps.find((a) => a.platform === "wordpress" && a.client_id === clientId) ??
+    apps.find((a) => a.platform === "wordpress" && !a.client_id) ??
+    null;
+
+  function refreshConnections() {
+    qc.invalidateQueries({ queryKey: ["client-social-connections", clientId] });
+    qc.invalidateQueries({ queryKey: ["blog-posts", clientId] });
+    qc.invalidateQueries({ queryKey: ["social-oauth-apps"] });
+  }
+
+  async function connectWordpressCom() {
+    if (!isPython) return void toast.error("WordPress.com OAuth needs the local Python backend.");
+    if (!clientId) return void toast.error("Choose a client first.");
+    if (!wordpressApp?.app_client_id || !wordpressApp.has_client_secret) {
+      setAppDialog(true);
+      return void toast.error("Add the WordPress.com OAuth app credentials first.");
+    }
+    setConnBusy("oauth");
+    const popup = window.open("about:blank", "_blank");
+    try {
+      const conn = await repo.ensureSocialConnection(clientId, "wordpress");
+      const res = await backendFetch("/api/oauth/start", {
+        method: "POST",
+        body: JSON.stringify({ connection_id: conn.id }),
+      });
+      const { authorize_url } = (await res.json()) as { authorize_url: string };
+      if (popup) {
+        popup.opener = null;
+        popup.location.href = authorize_url;
+      } else {
+        location.assign(authorize_url);
+        return;
+      }
+      toast.info("Approve WordPress.com in the new tab, then choose the site if asked.");
+    } catch (e) {
+      popup?.close();
+      toast.error((e as Error).message);
+    } finally {
+      setConnBusy(null);
+    }
+  }
+
+  async function testSelfHosted() {
+    if (!siteUrl.trim() || !wpUser.trim() || !appPassword.trim()) {
+      return void toast.error("Enter the site URL, username and Application Password.");
+    }
+    setConnBusy("test");
+    setTestResult(null);
+    try {
+      const result = await repo.testWordpressBasic({
+        site_url: siteUrl,
+        username: wpUser,
+        app_password: appPassword,
+      });
+      setTestResult(`${result.site_name} · ${result.user} · REST ${result.rest_base}`);
+      toast.success("WordPress accepted the Application Password");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setConnBusy(null);
+    }
+  }
+
+  async function connectSelfHosted() {
+    if (!isPython) return void toast.error("Self-hosted WordPress needs the local Python backend.");
+    if (!clientId) return void toast.error("Choose a client first.");
+    if (!siteUrl.trim() || !wpUser.trim() || !appPassword.trim()) {
+      return void toast.error("Enter the site URL, username and Application Password.");
+    }
+    setConnBusy("basic");
+    try {
+      const result = await repo.connectWordpressBasic({
+        client_id: clientId,
+        site_url: siteUrl,
+        username: wpUser,
+        app_password: appPassword,
+      });
+      setAppPassword("");
+      setTestResult(`${result.site_name} · ${result.user}`);
+      refreshConnections();
+      toast.success(`Connected ${result.site_name}`, { description: "The Application Password is stored encrypted on this PC." });
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setConnBusy(null);
+    }
+  }
+
+  async function disconnectWordpress() {
+    if (!wordpressConnection) return;
+    if (!window.confirm("Disconnect WordPress from this client? The stored credentials will be deleted.")) return;
+    setConnBusy("disconnect");
+    try {
+      await backendFetch("/api/oauth/disconnect", {
+        method: "POST",
+        body: JSON.stringify({ connection_id: wordpressConnection.id }),
+      });
+      refreshConnections();
+      toast.success("WordPress disconnected");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setConnBusy(null);
+    }
   }
 
   async function onGenerate() {
@@ -116,6 +249,9 @@ function BlogPage() {
           tone,
           keywords,
           word_count: Number(wordCount) || 900,
+          cta,
+          brand_context: brandContext || null,
+          language,
           client_name: selectedClient?.name ?? null,
           client_description: selectedClient?.description ?? null,
           industry: selectedClient?.industry ?? null,
@@ -123,6 +259,7 @@ function BlogPage() {
         providerId === "default" ? null : providerId,
       );
       setArticle(result.article);
+      setApproved(false);
       resetEditor();
       toast.success("Article drafted — review every field before publishing", {
         description: `${result.providerName}${result.ms ? ` · ${(result.ms / 1000).toFixed(1)}s` : ""}`,
@@ -173,13 +310,14 @@ function BlogPage() {
   }
 
   async function onSaveDraft() {
-    if (!siteReady) return void toast.error("Connect WordPress.com and choose a site first.");
+    if (!siteReady) return void toast.error("Connect WordPress first, then try again.");
+    if (!approved) return void toast.error("Approve the article before saving it to WordPress.");
     setBusy("draft");
     try {
       const id = await saveLocal("draft", null);
       const result = await repo.saveWordpressDraft(id);
       qc.invalidateQueries({ queryKey: ["blog-posts", clientId] });
-      toast.success("WordPress.com draft created", {
+      toast.success("WordPress draft created", {
         description: result.url || `WordPress post ${result.external_post_id}`,
       });
     } catch (e) {
@@ -191,7 +329,8 @@ function BlogPage() {
   }
 
   async function onPublishNow() {
-    if (!siteReady) return void toast.error("Connect WordPress.com and choose a site first.");
+    if (!siteReady) return void toast.error("Connect WordPress first, then try again.");
+    if (!approved) return void toast.error("Approve the article before publishing.");
     setBusy("publish");
     try {
       // Save as a local draft first: if WordPress rejects the publish, the worker
@@ -199,7 +338,7 @@ function BlogPage() {
       const id = await saveLocal("draft", null);
       const result = await repo.publishWordpressNow(id);
       qc.invalidateQueries({ queryKey: ["blog-posts", clientId] });
-      toast.success("Published to WordPress.com", {
+      toast.success("Published to WordPress", {
         description: result.url || `WordPress post ${result.external_post_id}`,
       });
     } catch (e) {
@@ -211,7 +350,8 @@ function BlogPage() {
   }
 
   async function onSchedule() {
-    if (!siteReady) return void toast.error("Connect WordPress.com and choose a site first.");
+    if (!siteReady) return void toast.error("Connect WordPress first, then try again.");
+    if (!approved) return void toast.error("Approve the article before scheduling.");
     if (!scheduledAt) return void toast.error("Choose a date and time.");
     if (new Date(scheduledAt).getTime() <= Date.now() + 30_000) {
       return void toast.error("Choose a time at least a minute in the future.");
@@ -220,7 +360,7 @@ function BlogPage() {
     try {
       await saveLocal("scheduled", scheduledAt);
       qc.invalidateQueries({ queryKey: ["blog-posts", clientId] });
-      toast.success("Scheduled — the worker will create the WordPress.com future post", {
+      toast.success("Scheduled — the worker will create the WordPress future post", {
         description: `${scheduledAt.replace("T", " ")} · it will flip to published at that time.`,
       });
     } catch (e) {
@@ -241,20 +381,25 @@ function BlogPage() {
       categories: parseArray(post.categories),
       seo_title: post.seo_title || "",
       seo_description: post.seo_description || "",
+      featured_image_prompt: "",
     });
     setScheduledAt(post.scheduled_at ? post.scheduled_at.slice(0, 16) : localDateTime(15));
     setImage(null);
     setMediaId(post.media_asset_id);
+    setApproved(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  const updateArticle = (patch: Partial<Article>) => setArticle((current) => (current ? { ...current, ...patch } : current));
+  const updateArticle = (patch: Partial<Article>) => {
+    setApproved(false);
+    setArticle((current) => (current ? { ...current, ...patch } : current));
+  };
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Blog"
-        subtitle="Generate a WordPress.com article, review it, then save a draft, publish now or schedule it."
+        subtitle="Generate a WordPress article, review and approve it, then save a draft, publish now or schedule it."
         actions={
           <Button variant="outline" size="sm" onClick={() => qc.invalidateQueries({ queryKey: ["blog-posts", clientId] })}>
             <RefreshCw /> Refresh
@@ -279,15 +424,20 @@ function BlogPage() {
           </Select>
         </div>
         <div className="space-y-1.5">
-          <Label>WordPress.com site</Label>
+          <Label>WordPress site</Label>
           <div className="rounded-md border bg-background px-3 py-2 text-sm">
             {siteReady && wordpressConnection ? (
               <span>
-                <span className="font-medium">{wordpressConnection.display_name || "WordPress.com"}</span>
-                <span className="text-muted-foreground"> · {siteDomain(wordpressConnection.handle)}</span>
+                <span className="font-medium">{wordpressConnection.display_name || "WordPress"}</span>
+                <span className="text-muted-foreground">
+                  {" "}
+                  · {siteDomain(wordpressConnection.auth_kind === "basic" ? wordpressConnection.site_url : wordpressConnection.handle)}
+                  {" · "}
+                  {wordpressConnection.auth_kind === "basic" ? "self-hosted" : "WordPress.com"}
+                </span>
               </span>
             ) : (
-              <span className="text-muted-foreground">No site selected</span>
+              <span className="text-muted-foreground">No site connected</span>
             )}
           </div>
         </div>
@@ -311,15 +461,103 @@ function BlogPage() {
         </div>
       </section>
 
+      <section className="space-y-3 rounded-2xl border bg-card p-4 shadow-soft sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="inline-flex items-center gap-2 text-lg font-semibold">
+              <Globe2 className="h-4 w-4" /> WordPress connection
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              WordPress.com and self-hosted WordPress use the same publisher. Credentials stay encrypted on this PC.
+            </p>
+          </div>
+          {siteReady && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-destructive hover:text-destructive"
+              onClick={disconnectWordpress}
+              disabled={connBusy !== null}
+            >
+              {connBusy === "disconnect" ? <Loader2 className="animate-spin" /> : <Unplug />} Disconnect
+            </Button>
+          )}
+        </div>
+
+        <Tabs defaultValue={wordpressConnection?.auth_kind === "basic" ? "selfhosted" : "wpcom"}>
+          <TabsList>
+            <TabsTrigger value="wpcom">
+              <Globe2 className="mr-1.5 h-3.5 w-3.5" /> WordPress.com
+            </TabsTrigger>
+            <TabsTrigger value="selfhosted">
+              <Server className="mr-1.5 h-3.5 w-3.5" /> Self-hosted
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="wpcom" className="space-y-2 pt-3">
+            <p className="text-sm text-muted-foreground">{OAUTH_PLATFORMS["wordpress"]?.setup}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => setAppDialog(true)} disabled={!clientId}>
+                <KeyRound /> Configure OAuth app
+              </Button>
+              <Button size="sm" variant="highlight" onClick={connectWordpressCom} disabled={!clientId || !isPython || connBusy !== null}>
+                {connBusy === "oauth" ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
+                {wordpressConnection?.auth_kind === "oauth" && siteReady ? "Reconnect" : "Connect WordPress.com"}
+              </Button>
+            </div>
+            {wordpressConnection?.auth_kind === "oauth" && siteReady ? (
+              <p className="text-xs text-success">Selected site: {wordpressConnection.display_name} · {siteDomain(wordpressConnection.handle)}</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">Connect, then choose a site if the account has more than one.</p>
+            )}
+          </TabsContent>
+
+          <TabsContent value="selfhosted" className="space-y-3 pt-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="wp-site-url">Site URL</Label>
+                <Input id="wp-site-url" value={siteUrl} onChange={(e) => setSiteUrl(e.target.value)} placeholder="https://blog.example.com" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="wp-username">Username</Label>
+                <Input id="wp-username" value={wpUser} onChange={(e) => setWpUser(e.target.value)} autoComplete="username" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="wp-app-password">Application Password</Label>
+                <Input
+                  id="wp-app-password"
+                  type="password"
+                  value={appPassword}
+                  onChange={(e) => setAppPassword(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="xxxx xxxx xxxx xxxx"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={testSelfHosted} disabled={!isPython || connBusy !== null}>
+                {connBusy === "test" ? <Loader2 className="animate-spin" /> : <CheckCircle2 />} Test connection
+              </Button>
+              <Button size="sm" variant="highlight" onClick={connectSelfHosted} disabled={!clientId || !isPython || connBusy !== null}>
+                {connBusy === "basic" ? <Loader2 className="animate-spin" /> : <ShieldCheck />} Connect site
+              </Button>
+            </div>
+            {testResult && <p className="rounded-md border bg-background px-3 py-2 text-xs">{testResult}</p>}
+            <p className="text-xs text-muted-foreground">
+              Create an Application Password in WordPress → Users → Profile. HTTPS is required except for localhost. The password is sent only to your local backend.
+            </p>
+          </TabsContent>
+        </Tabs>
+      </section>
+
       {!siteReady && clientId && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
-          <p className="font-medium">WordPress.com is not ready for this client.</p>
+          <p className="font-medium">WordPress is not ready for this client.</p>
           <p className="mt-1 text-muted-foreground">
-            {wordpressConnection?.last_error ||
-              "Open the client, add a WordPress.com OAuth app, then press Connect and choose the site."}
+            {wordpressConnection?.last_error || "Use either tab above to connect WordPress.com or a self-hosted site."}
           </p>
           <Link to="/clients/$clientId" params={{ clientId }} className="mt-2 inline-block text-primary underline">
-            Open connection settings
+            Open client settings
           </Link>
         </div>
       )}
@@ -348,12 +586,24 @@ function BlogPage() {
                 <Input id="blog-tone" value={tone} onChange={(e) => setTone(e.target.value)} />
               </div>
               <div className="space-y-1.5">
+                <Label htmlFor="blog-language">Language</Label>
+                <Input id="blog-language" value={language} onChange={(e) => setLanguage(e.target.value)} placeholder="English" />
+              </div>
+              <div className="space-y-1.5">
                 <Label htmlFor="blog-keywords">Keywords</Label>
                 <Input id="blog-keywords" value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="physiotherapy, first visit" />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="blog-words">Target words</Label>
                 <Input id="blog-words" type="number" min={350} max={2000} value={wordCount} onChange={(e) => setWordCount(e.target.value)} />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="blog-cta">Call to action</Label>
+                <Input id="blog-cta" value={cta} onChange={(e) => setCta(e.target.value)} placeholder="Book a first appointment" />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="blog-brand">Brand context</Label>
+                <Textarea id="blog-brand" value={brandContext} onChange={(e) => setBrandContext(e.target.value)} rows={2} placeholder="Brand voice, services, audience, things to avoid…" />
               </div>
             </div>
             <Button variant="highlight" onClick={onGenerate} disabled={busy !== null || !clientId}>
@@ -382,6 +632,19 @@ function BlogPage() {
                 <div className="space-y-1.5">
                   <Label htmlFor="blog-image">Featured image</Label>
                   <Input id="blog-image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" onChange={(e) => setImage(e.target.files?.[0] ?? null)} />
+                  {mediaId && savedPost?.id === postId && savedPost.media_mime?.startsWith("image/") && (
+                    <img className="mt-2 max-h-40 w-full rounded-xl object-contain" src={repo.mediaUrl(mediaId)} alt="Featured media preview" />
+                  )}
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="blog-image-prompt">Featured image prompt</Label>
+                  <Textarea
+                    id="blog-image-prompt"
+                    value={article.featured_image_prompt}
+                    onChange={(e) => updateArticle({ featured_image_prompt: e.target.value })}
+                    rows={2}
+                    placeholder="Describe the image to create for this article…"
+                  />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor="blog-excerpt">Excerpt</Label>
@@ -419,11 +682,31 @@ function BlogPage() {
                 />
               </details>
 
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-background p-3">
+                {approved ? (
+                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-success">
+                    <CheckCircle2 className="h-4 w-4" /> Approved for publishing
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-sm text-muted-foreground">Review the title, HTML, tags and image, then approve.</span>
+                    <Button size="sm" variant="outline" onClick={() => setApproved(true)}>
+                      <CheckCircle2 /> Approve article
+                    </Button>
+                  </>
+                )}
+                {approved && (
+                  <Button size="sm" variant="ghost" onClick={() => setApproved(false)}>
+                    Revoke
+                  </Button>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-end gap-3 border-t pt-4">
-                <Button variant="outline" onClick={onSaveDraft} disabled={busy !== null || !clientId}>
+                <Button variant="outline" onClick={onSaveDraft} disabled={busy !== null || !clientId || !approved}>
                   {busy === "draft" ? <Loader2 className="animate-spin" /> : <Upload />} Save WordPress draft
                 </Button>
-                <Button variant="highlight" onClick={onPublishNow} disabled={busy !== null || !clientId}>
+                <Button variant="highlight" onClick={onPublishNow} disabled={busy !== null || !clientId || !approved}>
                   {busy === "publish" ? <Loader2 className="animate-spin" /> : <CloudUpload />} Publish now
                 </Button>
                 <div className="flex flex-wrap items-end gap-2">
@@ -431,12 +714,12 @@ function BlogPage() {
                     <Label htmlFor="blog-scheduled">Schedule</Label>
                     <Input id="blog-scheduled" type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} />
                   </div>
-                  <Button variant="outline" onClick={onSchedule} disabled={busy !== null || !clientId}>
+                  <Button variant="outline" onClick={onSchedule} disabled={busy !== null || !clientId || !approved}>
                     {busy === "schedule" ? <Loader2 className="animate-spin" /> : <CalendarClock />} Schedule
                   </Button>
                 </div>
                 <p className="w-full text-xs text-muted-foreground">
-                  Scheduling 15 minutes ahead creates a WordPress.com <code>future</code> post. The worker checks it and flips this app to published when WordPress publishes it.
+                  Scheduling 15 minutes ahead creates a WordPress <code>future</code> post. The worker checks it and flips this app to published when WordPress publishes it.
                 </p>
               </div>
             </section>
@@ -470,6 +753,11 @@ function BlogPage() {
                     {post.external_status ? ` · ${post.external_status}` : ""}
                   </p>
                   {post.fail_reason && <p className="text-xs text-destructive">{post.fail_reason}</p>}
+                  {post.media_asset_id && (post.media_mime?.startsWith("image/") ? (
+                    <img className="max-h-44 w-full rounded-xl object-contain" src={repo.mediaUrl(post.media_asset_id)} alt="Post media" />
+                  ) : (
+                    <video className="max-h-44 w-full rounded-xl bg-black" controls preload="metadata" src={repo.mediaUrl(post.media_asset_id)} />
+                  ))}
                   <Button size="sm" variant="outline" onClick={() => onEditSaved(post)}>
                     Edit
                   </Button>
@@ -479,6 +767,21 @@ function BlogPage() {
           )}
         </aside>
       </div>
+
+      {appDialog && clientId && (
+        <OAuthAppDialog
+          open={appDialog}
+          onOpenChange={(open) => !open && setAppDialog(false)}
+          platform="wordpress"
+          clientId={clientId}
+          clientName={selectedClient?.name ?? "Client"}
+          apps={apps}
+          onSaved={() => {
+            setAppDialog(false);
+            refreshConnections();
+          }}
+        />
+      )}
     </div>
   );
 }

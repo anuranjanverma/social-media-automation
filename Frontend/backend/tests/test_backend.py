@@ -9,6 +9,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 TMP = tempfile.mkdtemp(prefix="socialai-test-")
 os.environ["SOCIALAI_DATA_DIR"] = TMP
@@ -63,6 +64,7 @@ class BackendTest(unittest.TestCase):
             "005_client_calendars", "006_global_calendar", "007_client_event_ownership",
             "008_topic_calendar", "009_client_social_handles", "010_social_oauth",
             "011_youtube_publishing", "012_post_media_required", "013_wordpress_publishing",
+            "014_wordpress_connection_kinds",
         ))
         self.assertTrue(h["worker"]["running"])
 
@@ -180,6 +182,45 @@ class BackendTest(unittest.TestCase):
         code, page = call("/api/oauth/callback?state=unknown&code=x", origin=None)
         self.assertEqual(code, 400)
         self.assertIn(b"expired", page.lower())
+
+    def test_wordpress_site_selection_accepts_its_own_origin(self):
+        # The selection form is served by the local backend, so its Origin is the
+        # backend host rather than the frontend dev server.
+        code, page = call(
+            "/api/oauth/wordpress/select?token=unknown&site_id=1",
+            origin="http://127.0.0.1:8799",
+        )
+        self.assertEqual(code, 400)
+        self.assertIn(b"expired", page.lower())
+
+    def test_wordpress_basic_test_and_connect_api(self):
+        t = self.token
+        call("/api/db/query", {"sql": "INSERT INTO clients(id,name) VALUES ('wp-api','WP API')", "params": []}, t)
+        found = {
+            "site_url": "https://blog.example",
+            "rest_base": "https://blog.example/wp-json/wp/v2",
+            "site_name": "My Blog",
+            "user_id": "7",
+            "username": "Editor",
+        }
+        payload = {
+            "site_url": "https://blog.example",
+            "username": "editor",
+            "app_password": "app-pass-1234",
+        }
+        with patch("backend.wordpress.discover_basic", return_value=found):
+            code, tested = call("/api/wordpress/test", payload, t)
+            self.assertEqual(code, 200)
+            self.assertEqual(tested["site_name"], "My Blog")
+            self.assertNotIn("app-pass-1234", json.dumps(tested))
+            code, connected = call("/api/wordpress/connect", {**payload, "client_id": "wp-api"}, t)
+            self.assertEqual(code, 200)
+            self.assertEqual(connected["connection"]["auth_kind"], "basic")
+            self.assertEqual(connected["connection"]["site_url"], "https://blog.example")
+            self.assertNotIn("app-pass-1234", json.dumps(connected))
+        _, q = call("/api/db/query", {"sql": "SELECT * FROM social_connections WHERE client_id='wp-api'", "params": []}, t)
+        self.assertNotIn("app-pass-1234", json.dumps(q))
+        self.assertEqual(q["rows"][0]["auth_kind"], "basic")
 
     def test_oauth_tunnel_host_only_reaches_the_callback(self):
         code, _ = call(

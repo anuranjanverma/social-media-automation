@@ -544,7 +544,9 @@ function BlogPage() {
             </div>
             {testResult && <p className="rounded-md border bg-background px-3 py-2 text-xs">{testResult}</p>}
             <p className="text-xs text-muted-foreground">
-              Create an Application Password in WordPress → Users → Profile. HTTPS is required except for localhost. The password is sent only to your local backend.
+              Paste the generated Application Password, not your normal WordPress login password. Create it in
+              WordPress → Users → Profile → Application Passwords (name it “SocialAI Studio”). HTTPS is required
+              except for localhost. The password is sent only to your local backend.
             </p>
           </TabsContent>
         </Tabs>

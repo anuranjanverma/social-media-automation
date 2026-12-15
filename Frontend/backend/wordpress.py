@@ -351,6 +351,15 @@ def discover_basic(site_url_raw: str, username: str, app_password: str) -> dict:
             last = e
             if e.http_status == 404:
                 continue
+            if e.kind == "auth":
+                raise PublishError(
+                    "auth",
+                    "WordPress rejected these credentials. Enter the WordPress username with an "
+                    "Application Password from Users → Profile → Application Passwords — not your "
+                    "normal login password. If you already used one, create a new Application "
+                    "Password and try again.",
+                    e.http_status,
+                ) from None
             raise
         user_id = str(me.get("id") or "").strip()
         slug = str(me.get("slug") or username).strip()

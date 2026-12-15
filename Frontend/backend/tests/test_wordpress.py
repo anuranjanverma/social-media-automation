@@ -178,6 +178,8 @@ class WordpressUtilsTest(unittest.TestCase):
             with self.assertRaises(wordpress.PublishError) as caught:
                 wordpress.discover_basic("https://blog.example", "editor", "wrong")
         self.assertEqual(caught.exception.kind, "auth")
+        self.assertIn("Application Password", caught.exception.message)
+        self.assertIn("normal login password", caught.exception.message)
 
     def test_upload_media_requires_an_image(self):
         config.ensure_dirs()

@@ -770,16 +770,16 @@ def _wordpress_article(post: dict) -> dict:
     }
 
 
-def _wordpress_featured_media(post: dict, access: dict) -> str | None:
+def _wordpress_featured_media(post: dict, access: dict) -> dict:
     relative = post.get("media_path")
     if not relative:
-        return None
+        return {"media_id": None, "url": ""}
     mime = str(post.get("media_mime") or "").lower()
     if mime and not mime.startswith("image/"):
         raise wordpress.PublishError("permanent", "WordPress featured media must be an image.")
     path = youtube.media_path(relative)
     uploaded = wordpress.upload_media(access, path, mime)
-    return uploaded["media_id"]
+    return {"media_id": uploaded["media_id"], "url": uploaded.get("url") or ""}
 
 
 def _wordpress_create_remote(
@@ -806,7 +806,8 @@ def _wordpress_create_remote(
             categories=article["categories"],
             status=status,
             date_gmt=wordpress.date_gmt_for(scheduled) if status == "future" and scheduled else None,
-            featured_media=featured,
+            featured_media=featured["media_id"],
+            featured_image_url=featured["url"],
         )
     except wordpress.PublishError as e:
         _finish_publish_attempt(
@@ -827,6 +828,14 @@ def _wordpress_update_remote(conn, post: dict, access: dict, *, status: str, sch
     post_id = post["id"]
     attempt_id = _record_publish_attempt(conn, post_id, "status_sync", "started")
     try:
+        featured = _wordpress_featured_media(post, access)
+        image_url = featured["url"]
+        featured_id = featured["media_id"]
+        if not image_url and post.get("external_post_id"):
+            existing = wordpress.existing_post_media(access, str(post["external_post_id"]))
+            image_url = existing["image_url"]
+            if not featured_id:
+                featured_id = existing["featured_media"]
         result = wordpress.update_post(
             access,
             str(post["external_post_id"]),
@@ -838,6 +847,8 @@ def _wordpress_update_remote(conn, post: dict, access: dict, *, status: str, sch
             tags=article["tags"],
             categories=article["categories"],
             date_gmt=wordpress.date_gmt_for(scheduled) if status == "future" and scheduled else None,
+            featured_media=featured_id,
+            featured_image_url=image_url,
         )
     except wordpress.PublishError as e:
         _finish_publish_attempt(

@@ -206,6 +206,15 @@ class WordpressUtilsTest(unittest.TestCase):
         self.assertEqual(captured["data"], b"png-bytes")
         self.assertNotIn("tok", json.dumps(captured["extra"]))
 
+    def test_inline_image_is_placed_in_body_once(self):
+        url = "https://site.example/wp-content/uploads/chart.png"
+        body = wordpress._with_inline_image("<p>Article body</p>", url)
+        self.assertTrue(body.startswith('<figure class="wp-block-image"><img src="'))
+        self.assertIn(url, body)
+        self.assertTrue(body.endswith("<p>Article body</p>"))
+        self.assertEqual(wordpress._with_inline_image(body, url).count('src="' + url + '"'), 1)
+        self.assertEqual(wordpress._with_inline_image("<p>No image</p>", ""), "<p>No image</p>")
+
 
 class WordpressSchedulerTest(unittest.TestCase):
     def setUp(self):
@@ -230,11 +239,12 @@ class WordpressSchedulerTest(unittest.TestCase):
             "slug": "article",
             "tags": '["health"]',
             "categories": '["Guides"]',
+            "media": None,
             **extra,
         }
         self.conn.execute(
-            "INSERT INTO posts(id,client_id,platform,body,status,scheduled_at,title,description,excerpt,slug,tags,categories) "
-            "VALUES ('p1','c1','wordpress','body',?,?,?,?,?,?,?,?)",
+            "INSERT INTO posts(id,client_id,platform,body,status,scheduled_at,title,description,excerpt,slug,tags,categories,media_asset_id) "
+            "VALUES ('p1','c1','wordpress','body',?,?,?,?,?,?,?,?,?)",
             (
                 values["status"],
                 scheduled_at,
@@ -244,6 +254,7 @@ class WordpressSchedulerTest(unittest.TestCase):
                 values["slug"],
                 values["tags"],
                 values["categories"],
+                values["media"],
             ),
         )
 
@@ -338,6 +349,97 @@ class WordpressSchedulerTest(unittest.TestCase):
         self.assertEqual(row["status"], "scheduled")
         self.assertEqual(row["external_status"], "retrying")
         self.assertIn("temporarily", row["fail_reason"])
+
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
+    @patch(
+        "backend.server.wordpress.upload_media",
+        return_value={"media_id": "42", "url": "https://site.example/photo.jpg"},
+    )
+    def test_publish_includes_uploaded_image_in_body(self, upload, _access):
+        config.ensure_dirs()
+        media = config.MEDIA_DIR / "inline-photo.jpg"
+        media.write_bytes(b"jpg")
+        self.conn.execute(
+            "INSERT INTO media_assets(id,filename,mime,bytes,path) VALUES ('m1','inline-photo.jpg','image/jpeg',3,'inline-photo.jpg')"
+        )
+        self.add_post(utc_local(-1, "Asia/Kolkata"), media="m1")
+        captured = {}
+
+        def fake_json(url, auth, payload=None, **kwargs):
+            captured.update({"url": url, "payload": payload})
+            return {"id": 55, "status": "publish", "link": "https://site.example/5"}
+
+        with patch.object(wordpress, "_resolve_kind", return_value=[]), patch.object(
+            wordpress, "_json_request", side_effect=fake_json
+        ):
+            server.publish_wordpress_now(self.conn, "p1")
+        upload.assert_called_once()
+        content = captured["payload"]["content"]
+        self.assertIn('<img src="https://site.example/photo.jpg"', content)
+        self.assertEqual(content.count('src="https://site.example/photo.jpg"'), 1)
+        self.assertEqual(captured["payload"]["featured_media"], 42)
+
+    def test_existing_post_media_reads_inline_image(self):
+        fetched = {}
+
+        def fake_json(url, auth, **kwargs):
+            fetched.update({"url": url, "auth": auth})
+            if "/posts/8" in url:
+                return {"id": 8, "content": {"raw": '<p>x</p><img src="https://site.example/a.png"/>'}, "featured_media": 0}
+            raise AssertionError(url)
+
+        with patch.object(wordpress, "_request_json", side_effect=fake_json):
+            found = wordpress.existing_post_media(OAUTH_AUTH, "8")
+        self.assertEqual(found["image_url"], "https://site.example/a.png")
+        self.assertIsNone(found["featured_media"])
+        self.assertIn("context=edit", fetched["url"])
+
+    def test_existing_post_media_falls_back_to_featured_attachment(self):
+        def fake_json(url, auth, **kwargs):
+            if "/posts/9" in url:
+                return {"id": 9, "content": {"raw": "<p>no image</p>"}, "featured_media": 123}
+            if "/media/123" in url:
+                return {"id": 123, "source_url": "https://site.example/featured.png"}
+            raise AssertionError(url)
+
+        with patch.object(wordpress, "_request_json", side_effect=fake_json):
+            found = wordpress.existing_post_media(OAUTH_AUTH, "9")
+        self.assertEqual(found["image_url"], "https://site.example/featured.png")
+        self.assertEqual(found["featured_media"], "123")
+
+    @patch("backend.server.oauth.valid_wordpress_access", return_value=OAUTH_AUTH)
+    @patch(
+        "backend.server.wordpress.upload_media",
+        return_value={"media_id": "43", "url": "https://site.example/new.jpg"},
+    )
+    def test_publish_promotes_existing_draft_and_includes_new_image_in_body(self, upload, _access):
+        config.ensure_dirs()
+        media = config.MEDIA_DIR / "new-photo.jpg"
+        media.write_bytes(b"jpg")
+        self.conn.execute(
+            "INSERT INTO media_assets(id,filename,mime,bytes,path) VALUES ('m1','new-photo.jpg','image/jpeg',3,'new-photo.jpg')"
+        )
+        self.add_post(utc_local(-1, "Asia/Kolkata"), media="m1")
+        self.conn.execute(
+            "UPDATE posts SET external_post_id='9', external_status='draft', external_checked_at=NULL WHERE id='p1'"
+        )
+        captured = {}
+
+        def fake_json(url, auth, payload=None, **kwargs):
+            captured.update({"url": url, "payload": payload})
+            if payload is None:
+                return {"id": 9, "content": {"raw": "<p>old</p>"}, "featured_media": 0}
+            return {"id": 9, "status": "publish", "link": "https://site.example/9"}
+
+        with patch.object(wordpress, "_resolve_kind", return_value=[]), patch.object(
+            wordpress, "_json_request", side_effect=fake_json
+        ):
+            server.publish_wordpress_now(self.conn, "p1")
+        upload.assert_called_once()
+        content = captured["payload"]["content"]
+        self.assertEqual(content.count('src="https://site.example/new.jpg"'), 1)
+        self.assertEqual(captured["payload"]["featured_media"], 43)
+        self.assertIn("/posts/9", captured["url"])
 
     @patch("backend.server.oauth.valid_wordpress_access", side_effect=oauth.OAuthError("No WordPress site is selected."))
     @patch("backend.server.wordpress.create_post")

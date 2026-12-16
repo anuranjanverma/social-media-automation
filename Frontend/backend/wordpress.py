@@ -15,6 +15,7 @@ restart cannot create a duplicate.
 from __future__ import annotations
 
 import base64
+import html
 import ipaddress
 import json
 import mimetypes
@@ -506,6 +507,49 @@ def _post_payload(
     return payload
 
 
+def _with_inline_image(content: str, image_url: str | None) -> str:
+    """Keep one copy of the uploaded image inside the article body."""
+    with_image = html.escape(str(image_url or "").strip(), quote=True)
+    if not with_image:
+        return content
+    pattern = re.compile(
+        r'<img\b[^>]*\bsrc\s*=\s*["\']' + re.escape(with_image) + r'["\'][^>]*>',
+        re.IGNORECASE,
+    )
+    if pattern.search(content):
+        return content
+    figure = f'<figure class="wp-block-image"><img src="{with_image}" alt="" /></figure>'
+    return f"{figure}\n{content}" if content else figure
+
+
+_IMG_SRC_RE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+
+
+def _content_text(payload: dict) -> str:
+    content = payload.get("content")
+    if isinstance(content, dict):
+        return str(content.get("raw") or content.get("rendered") or "")
+    return str(content or "")
+
+
+def existing_post_media(access: dict, post_id: str) -> dict:
+    """Return existing inline image URL and featured media id, if any."""
+    try:
+        data = _fetch_post_raw(access, post_id)
+    except PublishError:
+        return {"image_url": "", "featured_media": None}
+    match = _IMG_SRC_RE.search(_content_text(data))
+    image_url = html.unescape(match.group(1)) if match else ""
+    featured = str(data.get("featured_media") or "").strip()
+    if not image_url and featured.isdigit():
+        try:
+            media = _request_json(_api_url(auth_base(access), f"media/{featured}"), access)
+        except PublishError:
+            media = {}
+        image_url = str(media.get("source_url") or media.get("URL") or media.get("url") or "")
+    return {"image_url": image_url, "featured_media": featured or None}
+
+
 def _post_result(post: dict, fallback_status: str, fallback_id: str = "") -> dict:
     post_id = str(post.get("id") or post.get("ID") or fallback_id).strip()
     if not post_id:
@@ -530,6 +574,7 @@ def create_post(
     status: str = "publish",
     date_gmt: str | None = None,
     featured_media: str | None = None,
+    featured_image_url: str = "",
 ) -> dict:
     """Create one WordPress post and return {post_id, status, url, date_gmt}."""
     title = (title or "").strip()
@@ -546,7 +591,7 @@ def create_post(
     category_ids = _resolve_kind(auth, "categories", term_names(categories, MAX_CATEGORIES))
     payload = _post_payload(
         title=title,
-        content=content,
+        content=_with_inline_image(content, featured_image_url),
         excerpt=excerpt,
         slug=slug,
         status=status,
@@ -572,13 +617,14 @@ def update_post(
     categories=None,
     date_gmt: str | None = None,
     featured_media: str | None = None,
+    featured_image_url: str = "",
 ) -> dict:
     """Update an existing WordPress post without creating a second one."""
     payload: dict = {"status": status}
     if title is not None:
         payload["title"] = title
     if content is not None:
-        payload["content"] = content
+        payload["content"] = _with_inline_image(content, featured_image_url)
     if excerpt is not None:
         payload["excerpt"] = excerpt
     if slug is not None:

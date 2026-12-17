@@ -1,6 +1,6 @@
 // Data access for the local SQLite database (same SQL on both engines).
 import { all, run, tx, uid, nowIso, getDb, type Stmt } from "./db";
-import { backendFetch, BACKEND_URL } from "./db/python";
+import { backendFetch, BACKEND_URL, getSessionToken } from "./db/python";
 import type { Proposal, PlanRequest } from "./planner";
 import type { ContentPlanRequest, TopicProposal } from "./content-planner";
 import { builtinEventsFor, eventCode } from "./global-calendar";
@@ -1112,7 +1112,11 @@ export async function uploadMedia(file: File): Promise<MediaAsset> {
   return ((await res.json()) as { asset: MediaAsset }).asset;
 }
 
-export const mediaUrl = (id: string) => `${BACKEND_URL}/api/media/${encodeURIComponent(id)}`;
+export const mediaUrl = (id: string) => {
+  const session = getSessionToken();
+  const base = `${BACKEND_URL}/api/media/${encodeURIComponent(id)}`;
+  return session ? `${base}?session=${encodeURIComponent(session)}` : base;
+};
 
 export const listBrandVoices = () => all<BrandVoice>("SELECT * FROM brand_voices ORDER BY name");
 export async function saveBrandVoice(b: Partial<BrandVoice> & { name: string }) {

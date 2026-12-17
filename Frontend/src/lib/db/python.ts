@@ -27,16 +27,65 @@ export async function probeBackend(timeoutMs = 900): Promise<BackendHealth | nul
 
 let token: string | null = null;
 
+const SESSION_STORAGE_KEY = "socialai.session";
+let sessionToken: string | null = null;
+let sessionLoaded = false;
+
+/** Random signed-in session token issued by the local backend on login/setup. */
+export function getSessionToken(): string | null {
+  if (!sessionLoaded && typeof window !== "undefined") {
+    sessionLoaded = true;
+    try {
+      sessionToken = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    } catch {
+      sessionToken = null;
+    }
+  }
+  return sessionToken;
+}
+
+export function setSessionToken(next: string | null): void {
+  sessionLoaded = true;
+  sessionToken = next;
+  try {
+    if (next) window.localStorage.setItem(SESSION_STORAGE_KEY, next);
+    else window.localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    /* storage may be unavailable in private windows */
+  }
+  if (!next) token = null;
+}
+
+function sessionHeaders(): Headers {
+  const headers = new Headers();
+  const session = getSessionToken();
+  if (session) headers.set("X-SocialAI-Session", session);
+  return headers;
+}
+
 export async function backendFetch(path: string, init: RequestInit = {}): Promise<Response> {
   if (!token) {
-    const r = await fetch(`${BACKEND_URL}/api/session`);
-    if (!r.ok) throw new Error("The local backend refused this page. Open the app from the address printed by main.py.");
+    const r = await fetch(`${BACKEND_URL}/api/session`, {
+      headers: sessionHeaders(),
+      credentials: "include",
+    });
+    if (!r.ok) {
+      let msg = "Sign in required.";
+      try {
+        msg = ((await r.json()) as { error?: string }).error ?? msg;
+      } catch {
+        /* not json */
+      }
+      throw new Error(msg);
+    }
     token = ((await r.json()) as { token: string }).token;
   }
   const headers = new Headers(init.headers);
   headers.set("X-SocialAI-Token", token);
+  const session = getSessionToken();
+  if (session) headers.set("X-SocialAI-Session", session);
   if (init.body && !(init.body instanceof Uint8Array) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const res = await fetch(`${BACKEND_URL}${path}`, { ...init, headers });
+  const res = await fetch(`${BACKEND_URL}${path}`, { credentials: "include", ...init, headers });
   if (!res.ok) {
     let msg = `Local backend error (HTTP ${res.status})`;
     try {

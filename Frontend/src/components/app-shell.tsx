@@ -13,6 +13,7 @@ import {
   HardDrive,
   Image,
   LayoutDashboard,
+  LogOut,
   Megaphone,
   Menu,
   PenLine,
@@ -27,6 +28,7 @@ import {
   WifiOff,
   X,
   Users,
+  UserRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -34,9 +36,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { envQuery, settingsQuery, useAppSettings, useNow, useOnline, todayIn } from "@/lib/hooks";
+import { authStatusQuery, logout } from "@/lib/auth";
 import * as repo from "@/lib/repo";
 import { formatMDY } from "@/lib/dates";
 import { SCOPE_LABEL } from "@/lib/global-calendar";
+import { toast } from "sonner";
 
 const NAV: { section: string; items: { to: string; label: string; icon: React.ComponentType<{ className?: string }> }[] }[] = [
   { section: "Overview", items: [{ to: "/dashboard", label: "Dashboard", icon: LayoutDashboard }] },
@@ -331,6 +335,39 @@ function ThemeSync() {
   return null;
 }
 
+function AccountMenu() {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { data: status } = useQuery(authStatusQuery);
+  if (status?.mode !== "python" || !status.user) return null;
+  const signOut = async () => {
+    try {
+      await logout();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Sign out failed.");
+    }
+    qc.clear();
+    navigate({ to: "/login", replace: true });
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" size="icon" aria-label={`Account: ${status.user.display_name || status.user.username}`} title={`${status.user.display_name || status.user.username} (${status.user.username})`}>
+          <UserRound />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <div className="px-2 py-1.5">
+          <p className="text-sm font-semibold">{status.user.display_name || status.user.username}</p>
+          <p className="text-xs text-muted-foreground">@{status.user.username} · {status.user.role}</p>
+        </div>
+        <DropdownMenuItem onSelect={() => navigate({ to: "/settings" })}>Account & change password</DropdownMenuItem>
+        <DropdownMenuItem onSelect={signOut}><LogOut className="h-4 w-4" /> Sign out</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function AppShell() {
   const [open, setOpen] = useState(false);
   return (
@@ -369,6 +406,7 @@ export function AppShell() {
             <WhatsOn />
             <Notifications />
             <QuickCreate />
+            <AccountMenu />
           </div>
         </header>
         <main className="px-4 py-6 sm:px-8 lg:py-8">

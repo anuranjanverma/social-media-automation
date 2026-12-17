@@ -105,12 +105,18 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
 
 function Brand() {
   return (
-    <Link to="/dashboard" className="flex items-center gap-2.5">
-      <span className="grid h-9 w-9 place-items-center rounded-xl bg-sidebar-primary font-display text-lg font-semibold text-sidebar-primary-foreground">S</span>
-      <span className="leading-tight">
-        <span className="block font-display text-lg font-semibold text-sidebar-foreground">SocialAI Studio</span>
-        <span className="block text-[10px] uppercase tracking-widest text-sidebar-foreground/50">Local edition</span>
-      </span>
+    <Link
+      to="/dashboard"
+      className="flex items-center gap-2.5"
+      aria-label="Social AI Studio dashboard"
+    >
+      <img
+        src="/logo-light.svg"
+        alt="Social AI"
+        width={502}
+        height={106}
+        className="h-9 w-auto max-w-[11.5rem] shrink-0"
+      />
     </Link>
   );
 }

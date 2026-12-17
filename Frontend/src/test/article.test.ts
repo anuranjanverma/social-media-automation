@@ -49,6 +49,16 @@ describe("article validation", () => {
     expect(article.content).not.toContain("script");
     expect(article.excerpt.length).toBeGreaterThan(0);
     expect(article.seo_title).toBe("A & B");
+    expect(article.featured_image_prompt).toBe("");
+  });
+
+  it("keeps an AI featured image prompt and ignores unsafe HTML", () => {
+    const article = validateArticle({
+      title: "Healthy habits",
+      content_html: "<p>Body</p>",
+      featured_image_prompt: "  A bright kitchen with fresh fruit, no text  ",
+    });
+    expect(article.featured_image_prompt).toBe("A bright kitchen with fresh fruit, no text");
   });
 
   it("rejects an article with no title or no readable content", () => {
@@ -70,8 +80,24 @@ describe("article prompt and generation", () => {
     expect(system).toContain('"content_html"');
     expect(system).toMatch(/scripts/i);
     expect(system).toContain("at most 10 tags");
+    expect(system).toContain('"featured_image_prompt"');
     expect(user).toContain("First visit");
     expect(user).toContain("about 700 words");
+    expect(user).toContain("Language: English");
+  });
+
+  it("asks for the chosen language, call to action and brand context", () => {
+    const { system, user } = buildArticlePrompt({
+      topic: "Erste Hilfe",
+      language: "German",
+      cta: "Termin buchen",
+      brand_context: "Warm, direct, no medical claims",
+      audience: "Eltern",
+    });
+    expect(system).toContain("in German");
+    expect(system).toContain("Warm, direct, no medical claims");
+    expect(user).toContain("End with this call to action: Termin buchen");
+    expect(user).toContain("Language: German");
   });
 
   it("repairs an invalid answer once and then returns the validated article", async () => {

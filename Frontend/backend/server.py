@@ -9,11 +9,12 @@ import tempfile
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
-from . import VERSION, ai, config, db, oauth, secrets_store, wordpress, youtube
+from . import VERSION, ai, auth, config, db, oauth, secrets_store, wordpress, youtube
 
 log = logging.getLogger("socialai.backend")
 TOKEN = pysecrets.token_urlsafe(32)
@@ -67,9 +68,15 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     # ---------- security ----------
-    def _origin_ok(self) -> bool:
+    def _origin_ok(self, allow_self: bool = False) -> bool:
         origin = self.headers.get("Origin")
-        return origin is None or origin in config.ALLOWED_ORIGINS
+        if origin is None or origin in config.ALLOWED_ORIGINS:
+            return True
+        if allow_self:
+            host = (self.headers.get("Host") or "").lower()
+            if origin in {f"http://{host}", f"https://{host}"}:
+                return True
+        return False
 
     def _host_ok(self, allow_callback_host: bool = False) -> bool:
         host = (self.headers.get("Host") or "").lower()
@@ -99,7 +106,8 @@ class Handler(BaseHTTPRequestHandler):
         if origin and origin in config.ALLOWED_ORIGINS:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-SocialAI-Token")
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-SocialAI-Token, X-SocialAI-Session")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
     def _send(self, code: int, payload, raw: bytes | None = None, ctype="application/json", headers: dict | None = None):
@@ -117,7 +125,55 @@ class Handler(BaseHTTPRequestHandler):
     def _err(self, code: int, msg: str):
         self._send(code, {"error": msg})
 
-    def _guard(self, need_token=True) -> bool:
+    def _auth_prelude(self) -> bool:
+        """Host and Origin checks for auth endpoints (no session required)."""
+        if not self._host_ok():
+            self._err(403, "Bad host.")
+            return False
+        if not self._origin_ok(allow_self=True):
+            self._err(403, "This page is not allowed to use the local backend.")
+            return False
+        return True
+
+    def _session_token(self, allow_query: bool = False) -> str:
+        header = (self.headers.get("X-SocialAI-Session") or "").strip()
+        if header:
+            return header
+        raw_cookie = self.headers.get("Cookie")
+        if raw_cookie:
+            jar = SimpleCookie()
+            try:
+                jar.load(raw_cookie)
+            except CookieError:
+                jar = SimpleCookie()
+            morsel = jar.get(auth.COOKIE_NAME)
+            if morsel and morsel.value:
+                return morsel.value
+        if allow_query:
+            # Media elements cannot attach headers; only /api/media accepts this.
+            values = parse_qs(urlparse(self.path).query).get("session") or []
+            if values:
+                return values[0]
+        return ""
+
+    def _current_user(self, allow_query: bool = False) -> dict | None:
+        token = self._session_token(allow_query)
+        if not token:
+            return None
+        with db._lock:
+            return auth.session_user(CONN, token)
+
+    def _cookie_header(self, token: str, max_age: int | None) -> str:
+        parts = [f"{auth.COOKIE_NAME}={token}", "Path=/", "HttpOnly", "SameSite=Lax"]
+        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+        origin = (self.headers.get("Origin") or "").lower()
+        if proto == "https" or origin.startswith("https://"):
+            parts.append("Secure")
+        if max_age is not None:
+            parts.append(f"Max-Age={int(max_age)}")
+        return "; ".join(parts)
+
+    def _guard(self, need_token=True, need_session=True, allow_query_session=False) -> bool:
         if not self._host_ok():
             self._err(403, "Bad host.")
             return False
@@ -127,7 +183,17 @@ class Handler(BaseHTTPRequestHandler):
         if need_token and not pysecrets.compare_digest(self.headers.get("X-SocialAI-Token", ""), TOKEN):
             self._err(401, "Missing or wrong session token.")
             return False
+        if need_session and not self._current_user(allow_query=allow_query_session):
+            self._err(401, "Sign in required.")
+            return False
         return True
+
+    def _send_session(self, code: int, payload: dict, session_token: str) -> None:
+        max_age = int(auth.SESSION_TTL.total_seconds())
+        self._send(code, payload, headers={"Set-Cookie": self._cookie_header(session_token, max_age)})
+
+    def _clear_session_cookie(self) -> dict:
+        return {"Set-Cookie": self._cookie_header("", 0)}
 
     def _body(self) -> bytes:
         n = int(self.headers.get("Content-Length") or 0)
@@ -138,6 +204,66 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self) -> dict:
         b = self._body()
         return json.loads(b.decode("utf-8")) if b else {}
+
+    def _auth_post(self, path: str) -> None:
+        if not self._auth_prelude():
+            return
+        try:
+            d = self._json()
+        except (ValueError, json.JSONDecodeError) as e:
+            return self._err(400, f"Bad request: {e}")
+        username = str(d.get("username") or "").strip()
+        password = str(d.get("password") or "")
+        if path == "/api/auth/setup":
+            try:
+                with db._lock:
+                    if not auth.setup_required(CONN):
+                        raise auth.AuthError("Setup is already complete. Sign in instead.", 409)
+                    user = auth.create_user(
+                        CONN,
+                        username,
+                        password,
+                        str(d.get("display_name") or ""),
+                        "owner",
+                    )
+                    token, _ = auth.create_session(CONN, user["id"])
+            except auth.AuthError as e:
+                return self._err(e.status, e.message)
+            return self._send_session(200, {"ok": True, "user": user, "session": token}, token)
+        if path == "/api/auth/login":
+            if not username or not password:
+                return self._err(400, "Username and password are required.")
+            if auth.login_blocked(username):
+                return self._err(429, "Too many failed attempts. Try again in a few minutes.")
+            with db._lock:
+                user = auth.authenticate(CONN, username, password)
+                if user is None:
+                    token = None
+                else:
+                    token, _ = auth.create_session(CONN, user["id"])
+            if user is None or token is None:
+                auth.note_login_failure(username)
+                return self._err(401, "Incorrect username or password.")
+            auth.clear_login_failures(username)
+            return self._send_session(200, {"ok": True, "user": user, "session": token}, token)
+        if path == "/api/auth/logout":
+            token = self._session_token()
+            with db._lock:
+                auth.revoke_session(CONN, token)
+            return self._send(200, {"ok": True}, headers=self._clear_session_cookie())
+        if path == "/api/auth/change-password":
+            user = self._current_user()
+            if not user:
+                return self._err(401, "Sign in required.")
+            current = str(d.get("current_password") or "")
+            new = str(d.get("new_password") or "")
+            try:
+                with db._lock:
+                    auth.change_password(CONN, user["id"], current, new, keep_token=self._session_token())
+            except auth.AuthError as e:
+                return self._err(e.status, e.message)
+            return self._send(200, {"ok": True})
+        return self._err(404, "Not found.")
 
     # ---------- routes ----------
     def do_OPTIONS(self):
@@ -150,12 +276,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/api/health":
-            if not self._guard(need_token=False):
+            if not self._guard(need_token=False, need_session=False):
                 return
             return self._send(200, {
                 "ok": True, "version": VERSION, "db_path": str(config.DB_PATH), "schema": db.schema_version(CONN),
                 "worker": WORKER, "time": now_iso(),
             })
+        if path == "/api/auth/status":
+            if not self._auth_prelude():
+                return
+            user = self._current_user()
+            with db._lock:
+                setup_required = auth.setup_required(CONN)
+            return self._send(200, {
+                "ok": True, "setup_required": setup_required, "authenticated": user is not None, "user": user,
+            })
+        if path == "/api/auth/me":
+            if not self._auth_prelude():
+                return
+            user = self._current_user()
+            if not user:
+                return self._err(401, "Sign in required.")
+            return self._send(200, {"ok": True, "user": user})
         if path == "/api/session":
             if not self._guard(need_token=False):
                 return
@@ -189,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
             # the OAuth state authorizes the callback. No session token is needed.
             if not self._host_ok(allow_callback_host=True):
                 return self._err(403, "Bad host.")
-            if not self._origin_ok():
+            if not self._origin_ok(allow_self=True):
                 return self._err(403, "This page is not allowed to use the local backend.")
             params = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items() if v}
             try:
@@ -209,9 +351,11 @@ class Handler(BaseHTTPRequestHandler):
                 headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"},
             )
         if path.startswith("/api/media/"):
-            # Media elements cannot attach the session header. Only known ids from the
-            # local database are served, and the stored path is confined to MEDIA_DIR.
-            if not self._guard(need_token=False):
+            # Media elements cannot attach the session header. A signed-in session is
+            # still required (cookie or one-time media session query parameter), only
+            # known ids from the local database are served, and the stored path is
+            # confined to MEDIA_DIR.
+            if not self._guard(need_token=False, allow_query_session=True):
                 return
             media_id = path[len("/api/media/"):].strip()
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", media_id):
@@ -246,6 +390,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
+        if path == "/api/oauth/wordpress/select":
+            # One-time selection token authorizes this form; no session token.
+            if not self._host_ok(allow_callback_host=True):
+                return self._err(403, "Bad host.")
+            if not self._origin_ok(allow_self=True):
+                return self._err(403, "This page is not allowed to use the local backend.")
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            params = {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items() if v}
+            try:
+                code, page = oauth.select_wordpress_site(
+                    CONN, str(params.get("token") or ""), str(params.get("site_id") or "")
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("wordpress site selection failed")
+                code, page = 500, oauth.callback_page(
+                    False, "Unexpected error", "The local backend could not select that WordPress.com site."
+                )
+            return self._send(
+                code,
+                None,
+                raw=page.encode("utf-8"),
+                ctype="text/html; charset=utf-8",
+                headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"},
+            )
+        if path in ("/api/auth/setup", "/api/auth/login", "/api/auth/logout", "/api/auth/change-password"):
+            return self._auth_post(path)
         if not self._guard():
             return
         try:
@@ -288,6 +459,8 @@ class Handler(BaseHTTPRequestHandler):
                 filename = (parse_qs(urlparse(self.path).query).get("filename") or [""])[0]
                 mime = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 data = self._body()
+                if mime.startswith("image/") and len(data) > 20 * 1024 * 1024:
+                    return self._err(400, "Images must be 20 MB or smaller.")
                 media_id, relative = youtube.store_media(filename, mime, data)
                 digest = hashlib.sha256(data).hexdigest()
                 try:
@@ -346,6 +519,24 @@ class Handler(BaseHTTPRequestHandler):
                 d = self._json()
                 removed = oauth.cleanup_client(CONN, str(d["client_id"]))
                 return self._send(200, {"ok": True, "connections": removed})
+            if path == "/api/wordpress/connect":
+                d = self._json()
+                result = oauth.connect_wordpress_basic(
+                    CONN,
+                    str(d.get("client_id") or ""),
+                    str(d.get("site_url") or ""),
+                    str(d.get("username") or ""),
+                    str(d.get("app_password") or ""),
+                )
+                return self._send(200, result)
+            if path == "/api/wordpress/test":
+                d = self._json()
+                result = oauth.test_wordpress_basic(
+                    str(d.get("site_url") or ""),
+                    str(d.get("username") or ""),
+                    str(d.get("app_password") or ""),
+                )
+                return self._send(200, result)
             if path == "/api/wordpress/draft":
                 d = self._json()
                 return self._send(200, save_wordpress_draft(CONN, str(d.get("post_id") or "")))
@@ -686,7 +877,7 @@ def _wordpress_context(conn, post_id: str) -> dict:
         raise wordpress.PublishError("permanent", "That post no longer exists.")
     post = dict(row)
     if str(post.get("platform") or "") != "wordpress":
-        raise wordpress.PublishError("permanent", "That post is not a WordPress.com post.")
+        raise wordpress.PublishError("permanent", "That post is not a WordPress post.")
     return post
 
 
@@ -694,7 +885,7 @@ def _wordpress_access(conn, post: dict) -> dict:
     if not post.get("connection_id") or post.get("connection_status") != "connected":
         raise wordpress.PublishError(
             "auth",
-            "No connected WordPress.com account for this client. Connect WordPress.com and choose a site, then try again.",
+            "No connected WordPress account for this client. Connect WordPress.com or a self-hosted site, then try again.",
         )
     try:
         return oauth.valid_wordpress_access(conn, str(post["connection_id"]))
@@ -719,16 +910,16 @@ def _wordpress_article(post: dict) -> dict:
     }
 
 
-def _wordpress_featured_media(post: dict, access: dict) -> str | None:
+def _wordpress_featured_media(post: dict, access: dict) -> dict:
     relative = post.get("media_path")
     if not relative:
-        return None
+        return {"media_id": None, "url": ""}
     mime = str(post.get("media_mime") or "").lower()
     if mime and not mime.startswith("image/"):
         raise wordpress.PublishError("permanent", "WordPress featured media must be an image.")
     path = youtube.media_path(relative)
-    uploaded = wordpress.upload_media(access["access_token"], access["site_id"], path, mime)
-    return uploaded["media_id"]
+    uploaded = wordpress.upload_media(access, path, mime)
+    return {"media_id": uploaded["media_id"], "url": uploaded.get("url") or ""}
 
 
 def _wordpress_create_remote(
@@ -746,8 +937,7 @@ def _wordpress_create_remote(
     try:
         featured = _wordpress_featured_media(post, access)
         result = wordpress.create_post(
-            access["access_token"],
-            access["site_id"],
+            access,
             title=article["title"],
             content=article["content"],
             excerpt=article["excerpt"],
@@ -756,7 +946,8 @@ def _wordpress_create_remote(
             categories=article["categories"],
             status=status,
             date_gmt=wordpress.date_gmt_for(scheduled) if status == "future" and scheduled else None,
-            featured_media=featured,
+            featured_media=featured["media_id"],
+            featured_image_url=featured["url"],
         )
     except wordpress.PublishError as e:
         _finish_publish_attempt(
@@ -777,9 +968,16 @@ def _wordpress_update_remote(conn, post: dict, access: dict, *, status: str, sch
     post_id = post["id"]
     attempt_id = _record_publish_attempt(conn, post_id, "status_sync", "started")
     try:
+        featured = _wordpress_featured_media(post, access)
+        image_url = featured["url"]
+        featured_id = featured["media_id"]
+        if not image_url and post.get("external_post_id"):
+            existing = wordpress.existing_post_media(access, str(post["external_post_id"]))
+            image_url = existing["image_url"]
+            if not featured_id:
+                featured_id = existing["featured_media"]
         result = wordpress.update_post(
-            access["access_token"],
-            access["site_id"],
+            access,
             str(post["external_post_id"]),
             status=status,
             title=article["title"],
@@ -789,6 +987,8 @@ def _wordpress_update_remote(conn, post: dict, access: dict, *, status: str, sch
             tags=article["tags"],
             categories=article["categories"],
             date_gmt=wordpress.date_gmt_for(scheduled) if status == "future" and scheduled else None,
+            featured_media=featured_id,
+            featured_image_url=image_url,
         )
     except wordpress.PublishError as e:
         _finish_publish_attempt(
@@ -884,20 +1084,18 @@ def _create_due_wordpress_post(conn, post: dict, scheduled: datetime, current: d
         _mark_wordpress_failed(
             conn,
             post_id,
-            wordpress.PublishError("transient", "WordPress.com publishing failed unexpectedly. This will be retried."),
+            wordpress.PublishError("transient", "WordPress publishing failed unexpectedly. This will be retried."),
         )
         return
     _apply_wordpress_result(conn, post, result, status=status, scheduled=scheduled)
-    log.info("WordPress.com post %s created for post %s (%s)", result.get("post_id"), post_id, status)
+    log.info("WordPress post %s created for post %s (%s)", result.get("post_id"), post_id, status)
 
 
 def _sync_wordpress_status(conn, post: dict, scheduled: datetime, current: datetime) -> None:
     post_id = post["id"]
     try:
         access = _wordpress_access(conn, post)
-        remote = wordpress.fetch_post_status(
-            access["access_token"], access["site_id"], str(post["external_post_id"])
-        )
+        remote = wordpress.fetch_post_status(access, str(post["external_post_id"]))
     except wordpress.PublishError as e:
         _mark_wordpress_failed(conn, post_id, e, kind="status_sync")
         return
@@ -906,7 +1104,7 @@ def _sync_wordpress_status(conn, post: dict, scheduled: datetime, current: datet
         _mark_wordpress_failed(
             conn,
             post_id,
-            wordpress.PublishError("transient", "Could not read the WordPress.com post status. This will be retried."),
+            wordpress.PublishError("transient", "Could not read the WordPress post status. This will be retried."),
             kind="status_sync",
         )
         return
@@ -922,7 +1120,7 @@ def _sync_wordpress_status(conn, post: dict, scheduled: datetime, current: datet
             )
         if status == "published":
             _record_publish_attempt(conn, post_id, "status_sync", "published", external_id=post.get("external_post_id"))
-        log.info("WordPress.com post %s published for post %s", post.get("external_post_id"), post_id)
+        log.info("WordPress post %s published for post %s", post.get("external_post_id"), post_id)
         return
     if status == "future":
         with db._lock:
@@ -947,7 +1145,7 @@ def _sync_wordpress_status(conn, post: dict, scheduled: datetime, current: datet
         _mark_wordpress_failed(
             conn,
             post_id,
-            wordpress.PublishError("permanent", "The WordPress.com post was deleted or moved to trash. Create it again."),
+            wordpress.PublishError("permanent", "The WordPress post was deleted or moved to trash. Create it again."),
             kind="status_sync",
         )
         return
@@ -1006,7 +1204,7 @@ def _wordpress_result(post_id: str, result: dict, *, local_status: str) -> dict:
 
 
 def save_wordpress_draft(conn, post_id: str) -> dict:
-    """Create a WordPress.com draft for a locally saved article. Idempotent."""
+    """Create a WordPress draft for a locally saved article. Idempotent."""
     post = _wordpress_context(conn, post_id)
     if post.get("external_post_id"):
         if post.get("external_status") == "draft":
@@ -1017,7 +1215,7 @@ def save_wordpress_draft(conn, post_id: str) -> dict:
             )
         raise wordpress.PublishError(
             "permanent",
-            "This article already has a WordPress.com post. Saving it as a draft would overwrite that post.",
+            "This article already has a WordPress post. Saving it as a draft would overwrite that post.",
         )
     try:
         access = _wordpress_access(conn, post)
@@ -1058,7 +1256,7 @@ def publish_wordpress_now(conn, post_id: str) -> dict:
 
 
 def process_due_posts(conn=None):
-    """Publish due YouTube videos and WordPress.com articles. Other platforms
+    """Publish due YouTube videos and WordPress articles. Other platforms
     still fail honestly because their adapters are not enabled."""
     c = conn or CONN
     if c is None:
@@ -1152,6 +1350,7 @@ def worker_loop(stop: threading.Event):
             process_due_posts()
             refresh_expiring_connections()
             with db._lock:
+                auth.prune_expired_sessions(CONN)
                 CONN.execute(
                     "INSERT INTO scheduler_jobs(id, name, heartbeat_at, last_status) VALUES ('worker','worker',?, 'ok') "
                     "ON CONFLICT(name) DO UPDATE SET heartbeat_at = excluded.heartbeat_at, last_status = 'ok'",
@@ -1175,6 +1374,9 @@ def serve():
     CONN = db.connect()
     applied = db.migrate(CONN)
     log.info("database %s ready (applied: %s)", config.DB_PATH, applied or "none")
+    owner = auth.bootstrap_owner_from_env(CONN)
+    if owner:
+        log.info("owner account %s created from environment", owner["username"])
     stale = oauth.reconcile_connections(CONN)
     if stale:
         log.warning("marked %s OAuth connection(s) as needing reconnection (tokens absent)", stale)

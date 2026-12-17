@@ -22,4 +22,27 @@ describe("App routing", () => {
 
     expect(matches.at(-1)?.routeId).toBe("/_app/blog");
   });
+
+  it("exposes the public pages and the sign-in page outside the private studio layout", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+
+    expect(router.matchRoutes("/").at(-1)?.routeId).toBe("/");
+    for (const [path, routeId] of [
+      ["/about", "/about"],
+      ["/privacy", "/privacy"],
+      ["/terms", "/terms"],
+      ["/contact", "/contact"],
+      ["/login", "/login"],
+    ] as const) {
+      expect(router.matchRoutes(path).at(-1)?.routeId).toBe(routeId);
+    }
+  });
+
+  it("keeps the private studio pages under the guarded /_app layout", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+
+    for (const path of ["/dashboard", "/settings", "/posts"]) {
+      expect(router.matchRoutes(path).some((m) => m.routeId === "/_app")).toBe(true);
+    }
+  });
 });

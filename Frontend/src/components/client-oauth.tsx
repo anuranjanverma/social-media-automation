@@ -156,8 +156,9 @@ export function ClientOAuth({ client }: { client: repo.Client }) {
             <Link2 className="h-4 w-4" /> Social connections
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Official OAuth only. Each platform is connected separately for {client.name}; passwords
-            are never collected.
+            Official OAuth for each platform. WordPress.com connects here; self-hosted WordPress is
+            added with an Application Password on the Blog page. Passwords are never stored in the
+            database.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={refresh}>
@@ -180,9 +181,10 @@ export function ClientOAuth({ client }: { client: repo.Client }) {
             STATUS_STYLE["not_connected"] ?? { label: status, className: "bg-muted" };
           const app = appFor(info.platform);
           const working = busy === info.platform;
-          const handleDetail = conn?.handle
+          const wpSite = conn ? (conn.auth_kind === "basic" ? conn.site_url : conn.handle) : "";
+          const handleDetail = conn
             ? info.platform === "wordpress"
-              ? conn.handle.replace(/^https?:\/\//, "").replace(/\/.*$/, "")
+              ? wpSite.replace(/^https?:\/\//, "").replace(/\/.*$/, "")
               : `@${conn.handle}`
             : "";
           const detail =

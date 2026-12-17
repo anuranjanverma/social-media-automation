@@ -110,9 +110,9 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
 function Brand() {
   return (
     <Link
-      to="/dashboard"
+      to="/"
       className="flex items-center gap-2.5"
-      aria-label="Social AI Studio dashboard"
+      aria-label="Social AI — back to landing page"
     >
       <img
         src="/logo-light.svg"

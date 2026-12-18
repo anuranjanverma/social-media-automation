@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { CalendarRange, MoreHorizontal, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { EmptyState, PageHeader } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
-import { MagneticButton } from "@/components/action-buttons";
 import { IndustrySelect } from "@/components/industry-select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -80,11 +79,11 @@ function ClientsPage() {
       <PageHeader
         title="Clients"
         subtitle="One workspace per client. Open a client to build and schedule its event calendars."
-        actions={<MagneticButton variant="highlight" onClick={openNew}><Plus /> New client</MagneticButton>}
+        actions={<Button variant="highlight" onClick={openNew}><Plus /> New client</Button>}
       />
 
       {!isLoading && clients.length === 0 ? (
-        <EmptyState icon={Users} title="No clients yet" body="Create a client, then give it one or more event calendars with their own posting times." action={<MagneticButton variant="highlight" onClick={openNew}><Plus /> New client</MagneticButton>} />
+        <EmptyState icon={Users} title="No clients yet" body="Create a client, then give it one or more event calendars with their own posting times." action={<Button variant="highlight" onClick={openNew}><Plus /> New client</Button>} />
       ) : (
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {clients.map((c) => (
@@ -200,7 +199,7 @@ function ClientsPage() {
               ))}
             </div>
           </div>
-          <DialogFooter><MagneticButton onClick={save}>{editing ? "Save changes" : "Create client"}</MagneticButton></DialogFooter>
+          <DialogFooter><Button onClick={save}>{editing ? "Save changes" : "Create client"}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 

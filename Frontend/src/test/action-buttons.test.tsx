@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { HoldButton, MagneticButton, ProgressButton } from "@/components/action-buttons";
+import { HoldButton, ProgressButton } from "@/components/action-buttons";
 
 describe("HoldButton", () => {
   it("fires only after the press is held for the full duration", async () => {
@@ -52,12 +52,5 @@ describe("ProgressButton", () => {
       </ProgressButton>,
     );
     expect(screen.getByTestId("progress-fill")).toBeInTheDocument();
-  });
-});
-
-describe("MagneticButton", () => {
-  it("marks the button for the magnetic effect", () => {
-    render(<MagneticButton>Create</MagneticButton>);
-    expect(screen.getByRole("button", { name: "Create" })).toHaveAttribute("data-magnetic");
   });
 });

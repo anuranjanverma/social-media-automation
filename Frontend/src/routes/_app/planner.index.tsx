@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { CalendarDays, Loader2, Pencil, Plus, Sparkles } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
-import { MagneticButton } from "@/components/action-buttons";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EventFormDialog } from "@/components/event-form-dialog";
 import { Label } from "@/components/ui/label";
@@ -116,7 +115,7 @@ function PlannerIndex() {
             <Button variant="outline" onClick={loadBuiltins} disabled={busy}>
               {busy ? <Loader2 className="animate-spin" /> : <Sparkles />} Add built-in observances
             </Button>
-            <MagneticButton
+            <Button
               variant="highlight"
               onClick={() => navigate({
                 to: "/planner/$calendarId",
@@ -125,7 +124,7 @@ function PlannerIndex() {
               })}
             >
               <Plus /> Ask AI for events
-            </MagneticButton>
+            </Button>
           </div>
         }
       />

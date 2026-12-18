@@ -1,39 +1,8 @@
-import { forwardRef, useEffect, useRef, useState } from "react";
-import type { MutableRefObject, ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { Button, type ButtonProps } from "@/components/ui/button";
-import { attachMagnetic } from "@/lib/magnetic";
 import { cn } from "@/lib/utils";
-
-/**
- * Magnetic CTA: leans toward the pointer while it is near (powered by the same
- * attachMagnetic helper the landing page uses). Honours reduced-motion and
- * touch devices — it simply stays still there.
- */
-export const MagneticButton = forwardRef<HTMLButtonElement, ButtonProps & { strength?: number }>(
-  ({ strength = 0.25, className, ...props }, forwarded) => {
-    const own = useRef<HTMLButtonElement | null>(null);
-    useEffect(() => {
-      const el = own.current;
-      if (!el) return;
-      return attachMagnetic(el);
-    }, []);
-    const setRef = (node: HTMLButtonElement | null) => {
-      own.current = node;
-      if (typeof forwarded === "function") forwarded(node);
-      else if (forwarded) (forwarded as MutableRefObject<HTMLButtonElement | null>).current = node;
-    };
-    return (
-      <Button
-        ref={setRef}
-        data-magnetic={String(strength)}
-        className={cn("will-change-transform", className)}
-        {...props}
-      />
-    );
-  },
-);
-MagneticButton.displayName = "MagneticButton";
 
 type HoldButtonProps = Omit<ButtonProps, "onClick" | "asChild"> & {
   /** Fired once the hold completes. */

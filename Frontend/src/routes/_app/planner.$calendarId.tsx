@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { ArrowLeft, Loader2, Plus, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { MagneticButton } from "@/components/action-buttons";
 import { EventWorkspace } from "@/components/event-workspace";
 import { GenerateDialog } from "@/components/generate-dialog";
 import { ProposalReview } from "@/components/proposal-review";
@@ -76,7 +75,7 @@ function CalendarPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => setAdding(true)} disabled={!eventCalendarId}><Plus /> Add event</Button>
-          <MagneticButton variant="highlight" onClick={() => setGenOpen(true)}><Wand2 /> Ask AI</MagneticButton>
+          <Button variant="highlight" onClick={() => setGenOpen(true)}><Wand2 /> Ask AI</Button>
         </div>
       </div>
 

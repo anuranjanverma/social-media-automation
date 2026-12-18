@@ -31,7 +31,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { HoldButton, MagneticButton } from "@/components/action-buttons";
+import { HoldButton } from "@/components/action-buttons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -235,9 +235,9 @@ function QuickCreate() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <MagneticButton variant="highlight" size="sm" className="h-9" aria-label="Quick create">
+        <Button variant="highlight" size="sm" className="h-9" aria-label="Quick create">
           <Plus /> <span className="hidden sm:inline">Create</span>
-        </MagneticButton>
+        </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => navigate({ to: "/planner" })}>Open Global Calendar</DropdownMenuItem>

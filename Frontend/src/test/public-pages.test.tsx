@@ -46,6 +46,7 @@ describe.each(PAGES)("dark public page $path", ({ path, Route, heading }) => {
 
     // Header: logo home link, contact pill, menu button.
     expect(screen.getByRole("link", { name: /Social AI home/i })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: /SIGN IN/i })).toHaveAttribute("href", "/login");
     expect(screen.getByRole("link", { name: /LET'S TALK/i })).toHaveAttribute("href", "/contact");
     expect(screen.getByRole("button", { name: /MENU/i })).toBeInTheDocument();
 

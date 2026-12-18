@@ -561,6 +561,18 @@ body:has(.public-dark) {
   outline: 2px solid var(--hr-ink);
   outline-offset: 2px;
 }
+/* Filled sign-in pill: the one obvious way into the studio from public pages. */
+.home-ribbon .hr-pill.hr-signin,
+.public-dark .hr-pill.hr-signin {
+  border-color: var(--hr-ink);
+  background: var(--hr-ink);
+  color: var(--hr-bg);
+}
+.home-ribbon .hr-pill.hr-signin:hover,
+.public-dark .hr-pill.hr-signin:hover {
+  background: transparent;
+  color: var(--hr-ink);
+}
 .home-ribbon .hr-dot,
 .public-dark .hr-dot {
   width: 6px;

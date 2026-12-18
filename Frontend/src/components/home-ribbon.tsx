@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { PublicHeaderActions } from "@/components/public-chrome";
 import { cn } from "@/lib/utils";
 
 /**
@@ -23,13 +24,6 @@ const STAGES = [
   { stage: "Publish", clip: "4232959/4232959-hd_1920_1080_24fps.mp4" },
   { stage: "Article", clip: "5805069/5805069-hd_1080_1920_25fps.mp4" },
   { stage: "Client", clip: "13929685/13929685-hd_1080_1920_24fps.mp4" },
-] as const;
-
-const PUBLIC_LINKS = [
-  { to: "/about", label: "About" },
-  { to: "/privacy", label: "Privacy Policy" },
-  { to: "/terms", label: "Terms & Conditions" },
-  { to: "/contact", label: "Contact" },
 ] as const;
 
 const MEDIA_TIMEOUT_MS = 6_000;
@@ -502,10 +496,8 @@ function StaticStage() {
 /* ---------- page ---------- */
 export function HomeRibbon() {
   const [mode, setMode] = useState<"static" | "live">("static");
-  const [menuOpen, setMenuOpen] = useState(false);
 
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const actsRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const l1Ref = useRef<HTMLDivElement | null>(null);
   const l2Ref = useRef<HTMLDivElement | null>(null);
@@ -586,23 +578,6 @@ export function HomeRibbon() {
     };
   }, [mode]);
 
-  // Close the public menu on outside click or Escape.
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (e: PointerEvent) => {
-      if (!actsRef.current?.contains(e.target as Node)) setMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
-
   const go = (dir: number) => {
     window.scrollBy({ top: dir * window.innerHeight * 0.86, behavior: "smooth" });
   };
@@ -625,32 +600,7 @@ export function HomeRibbon() {
                 </button>
               </div>
             )}
-            <div className="hr-acts" ref={actsRef}>
-              <Link to="/contact" className="hr-pill hr-talk">
-                <i className="hr-dot" aria-hidden="true" />
-                LET&apos;S TALK
-              </Link>
-              <button
-                type="button"
-                className="hr-pill"
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                aria-controls="hr-menu"
-                onClick={() => setMenuOpen((open) => !open)}
-              >
-                MENU
-                <b className="hr-menu-icon" aria-hidden="true" />
-              </button>
-              {menuOpen && (
-                <nav id="hr-menu" className="hr-menu" role="menu" aria-label="Public pages">
-                  {PUBLIC_LINKS.map((item) => (
-                    <Link key={item.to} to={item.to} role="menuitem" onClick={() => setMenuOpen(false)}>
-                      {item.label}
-                    </Link>
-                  ))}
-                </nav>
-              )}
-            </div>
+            <PublicHeaderActions />
           </header>
 
           {mode === "live" ? (

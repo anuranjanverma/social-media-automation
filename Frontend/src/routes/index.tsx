@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { HomeRibbon } from "@/components/home-ribbon";
+import { PUBLIC_FONT_LINKS } from "@/components/public-chrome";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -18,14 +19,7 @@ export const Route = createFileRoute("/")({
       },
       { property: "og:type", content: "website" },
     ],
-    links: [
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter+Tight:wght@400;500;600&display=swap",
-      },
-    ],
+    links: [...PUBLIC_FONT_LINKS],
   }),
   component: HomePage,
 });

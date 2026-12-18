@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Prose, Section, SiteChrome } from "@/components/site-chrome";
+import { Prose, Section, PublicChrome, PUBLIC_FONT_LINKS } from "@/components/public-chrome";
 
 export const Route = createFileRoute("/privacy")({
   head: () => ({
@@ -9,14 +9,16 @@ export const Route = createFileRoute("/privacy")({
       { property: "og:title", content: "Privacy Policy — SocialAI Studio" },
       { property: "og:description", content: "How SocialAI Studio handles your data: it stays on your computer." },
     ],
+    links: PUBLIC_FONT_LINKS,
   }),
   component: PrivacyPage,
 });
 
 function PrivacyPage() {
   return (
-    <SiteChrome>
+    <PublicChrome>
       <Prose
+        eyebrow="Legal"
         title="Privacy Policy"
         intro="SocialAI Studio runs on your own computer. We do not operate a cloud service that collects your content."
         updated="December 17, 2026"
@@ -25,7 +27,7 @@ function PrivacyPage() {
           <p>
             When you run the studio with the local backend, your calendars, events, clients, posts, media, brand voices,
             activity log and sign-in accounts are stored in a SQLite database file on your PC (by default{" "}
-            <code className="rounded bg-muted px-1">Frontend/data/socialai.sqlite</code>). In browser-only mode the data is kept in that browser's
+            <code className="pd-code">Frontend/data/socialai.sqlite</code>). In browser-only mode the data is kept in that browser&apos;s
             local storage.
           </p>
           <p>We do not receive, host, sell or share a copy of this data.</p>
@@ -34,7 +36,7 @@ function PrivacyPage() {
         <Section heading="2. AI providers you configure">
           <p>
             When you generate events, posts or articles, the prompts you choose to send are transmitted directly from your computer to the AI
-            provider you configured (for example an API endpoint you entered in the AI Provider Manager). The provider's own privacy policy
+            provider you configured (for example an API endpoint you entered in the AI Provider Manager). The provider&apos;s own privacy policy
             applies to those requests. Your API keys are stored locally and are never sent anywhere else.
           </p>
         </Section>
@@ -49,14 +51,14 @@ function PrivacyPage() {
         <Section heading="4. Sign-in and security">
           <p>
             When password sign-in is enabled, your password is stored only as a salted PBKDF2 hash. Session tokens are stored as a SHA-256
-            digest on your computer. The local backend accepts requests only from this computer and the studio's own address, and refuses
+            digest on your computer. The local backend accepts requests only from this computer and the studio&apos;s own address, and refuses
             requests from other websites.
           </p>
         </Section>
 
         <Section heading="5. Technical logs">
           <p>
-            The local backend writes logs to <code className="rounded bg-muted px-1">Frontend/data/logs</code> on your computer. Logs record
+            The local backend writes logs to <code className="pd-code">Frontend/data/logs</code> on your computer. Logs record
             request paths and errors, never request bodies, passwords or tokens. They stay on your PC unless you choose to share them.
           </p>
         </Section>
@@ -76,7 +78,7 @@ function PrivacyPage() {
 
         <Section heading="8. Your choices">
           <p>
-            Because the data lives on your computer, you can view, export, back up or delete all of it at any time. The studio's Database page
+            Because the data lives on your computer, you can view, export, back up or delete all of it at any time. The studio&apos;s Database page
             lets you download a verified backup or wipe all app data.
           </p>
         </Section>
@@ -87,10 +89,10 @@ function PrivacyPage() {
 
         <Section heading="10. Contact">
           <p>
-            Questions about privacy can be sent using the details on our <Link to="/contact" className="font-medium text-primary underline">Contact</Link> page.
+            Questions about privacy can be sent using the details on our <Link to="/contact" className="pd-link">Contact</Link> page.
           </p>
         </Section>
       </Prose>
-    </SiteChrome>
+    </PublicChrome>
   );
 }

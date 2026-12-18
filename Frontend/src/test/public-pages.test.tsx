@@ -44,9 +44,9 @@ describe.each(PAGES)("dark public page $path", ({ path, Route, heading }) => {
     expect(document.querySelector(".public-dark")).not.toBeNull();
     expect(document.querySelector(".site-chrome, .bg-background")).toBeNull();
 
-    // Header: logo home link, contact pill, menu button.
+    // Header: logo home link, contact pill, menu button. No sign-in link in the header.
     expect(screen.getByRole("link", { name: /Social AI home/i })).toHaveAttribute("href", "/");
-    expect(screen.getByRole("link", { name: /SIGN IN/i })).toHaveAttribute("href", "/login");
+    expect(screen.queryByRole("link", { name: /SIGN IN/i })).toBeNull();
     expect(screen.getByRole("link", { name: /LET'S TALK/i })).toHaveAttribute("href", "/contact");
     expect(screen.getByRole("button", { name: /MENU/i })).toBeInTheDocument();
 

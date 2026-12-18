@@ -44,9 +44,6 @@ export function PublicHeaderActions({ magnetic = false }: { magnetic?: boolean }
 
   return (
     <div className="hr-acts" ref={actsRef}>
-      <Link to="/login" className="hr-pill hr-signin" data-magnetic={magnetic ? "0.3" : undefined}>
-        SIGN IN
-      </Link>
       <Link to="/contact" className="hr-pill hr-talk" data-magnetic={magnetic ? "0.3" : undefined}>
         <i className="hr-dot" aria-hidden="true" />
         LET&apos;S TALK

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Prose, Section, SiteChrome } from "@/components/site-chrome";
+import { Prose, Section, PublicChrome, PUBLIC_FONT_LINKS } from "@/components/public-chrome";
 
 export const Route = createFileRoute("/terms")({
   head: () => ({
@@ -9,14 +9,16 @@ export const Route = createFileRoute("/terms")({
       { property: "og:title", content: "Terms & Conditions — SocialAI Studio" },
       { property: "og:description", content: "Terms for using SocialAI Studio, the local-first social planning application." },
     ],
+    links: PUBLIC_FONT_LINKS,
   }),
   component: TermsPage,
 });
 
 function TermsPage() {
   return (
-    <SiteChrome>
+    <PublicChrome>
       <Prose
+        eyebrow="Legal"
         title="Terms & Conditions"
         intro="These terms describe what you can expect from SocialAI Studio and what you are responsible for when you use it."
         updated="December 17, 2026"
@@ -34,7 +36,7 @@ function TermsPage() {
         </Section>
 
         <Section heading="3. Your responsibilities">
-          <ul className="list-disc space-y-1.5 pl-5">
+          <ul>
             <li>Keep the device and database file secure and make backups regularly.</li>
             <li>Use strong, unique passwords for the studio account and any connected services.</li>
             <li>Only connect accounts you are authorized to manage and publish to.</li>
@@ -67,9 +69,9 @@ function TermsPage() {
 
         <Section heading="7. Limitation of liability">
           <p>
-            The application is provided "as is" and "as available", without warranties of any kind. To the maximum extent permitted by law,
-            we are not liable for lost data, lost profits, account actions taken by social platforms, or damages arising from content you
-            choose to publish.
+            The application is provided &quot;as is&quot; and &quot;as available&quot;, without warranties of any kind. To the maximum extent
+            permitted by law, we are not liable for lost data, lost profits, account actions taken by social platforms, or damages arising
+            from content you choose to publish.
           </p>
         </Section>
 
@@ -79,10 +81,10 @@ function TermsPage() {
 
         <Section heading="9. Contact">
           <p>
-            For questions about these terms, please use the details on our <Link to="/contact" className="font-medium text-primary underline">Contact</Link> page.
+            For questions about these terms, please use the details on our <Link to="/contact" className="pd-link">Contact</Link> page.
           </p>
         </Section>
       </Prose>
-    </SiteChrome>
+    </PublicChrome>
   );
 }

@@ -22,6 +22,7 @@ import {
 import { PageHeader } from "@/components/app-shell";
 import { OAuthAppDialog } from "@/components/oauth-app-dialog";
 import { Button } from "@/components/ui/button";
+import { ProgressButton } from "@/components/action-buttons";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -708,9 +709,15 @@ function BlogPage() {
                 <Button variant="outline" onClick={onSaveDraft} disabled={busy !== null || !clientId || !approved}>
                   {busy === "draft" ? <Loader2 className="animate-spin" /> : <Upload />} Save WordPress draft
                 </Button>
-                <Button variant="highlight" onClick={onPublishNow} disabled={busy !== null || !clientId || !approved}>
-                  {busy === "publish" ? <Loader2 className="animate-spin" /> : <CloudUpload />} Publish now
-                </Button>
+                <ProgressButton
+                  variant="highlight"
+                  onClick={onPublishNow}
+                  loading={busy === "publish"}
+                  loadingLabel="Publishing…"
+                  disabled={busy !== null || !clientId || !approved}
+                >
+                  <CloudUpload /> Publish now
+                </ProgressButton>
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="space-y-1.5">
                     <Label htmlFor="blog-scheduled">Schedule</Label>

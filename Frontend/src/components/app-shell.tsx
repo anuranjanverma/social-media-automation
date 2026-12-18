@@ -160,10 +160,10 @@ function StatusChips() {
 function Clock() {
   const { timezone } = useAppSettings();
   const now = useNow(15000);
-  if (!now) return <span className="hidden w-40 shrink-0 lg:block" />;
+  if (!now) return <span className="hidden w-40 shrink-0 xl:block" />;
   const text = new Intl.DateTimeFormat("en-US", { timeZone: timezone, month: "2-digit", day: "2-digit", year: "numeric", hour: "numeric", minute: "2-digit" }).format(now);
   return (
-    <Link to="/settings" className="hidden w-40 min-w-0 shrink-0 text-right text-xs leading-tight lg:block" title={`Time zone: ${timezone} · change it in Settings`}>
+    <Link to="/settings" className="hidden w-40 min-w-0 shrink-0 text-right text-xs leading-tight xl:block" title={`Time zone: ${timezone} · change it in Settings`}>
       <span className="block truncate font-semibold tabular-nums">{text}</span>
       <span className="block truncate text-muted-foreground">{timezone}</span>
     </Link>
@@ -340,7 +340,9 @@ function AccountMenu() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { data: status } = useQuery(authStatusQuery);
-  if (status?.mode !== "python" || !status.user) return null;
+  // Browser-only mode has no server account, but the header still needs a menu.
+  const python = status?.mode === "python";
+  const user = python ? status?.user ?? null : null;
   const signOut = async () => {
     try {
       await logout();
@@ -353,28 +355,46 @@ function AccountMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="icon" aria-label={`Account: ${status.user.display_name || status.user.username}`} title={`${status.user.display_name || status.user.username} (${status.user.username})`}>
+        <Button
+          variant="outline"
+          size="icon"
+          aria-label={user ? `Account: ${user.display_name || user.username}` : "Account menu"}
+          title={user ? `${user.display_name || user.username} (${user.username})` : "Account menu"}
+        >
           <UserRound />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <div className="px-2 py-1.5">
-          <p className="text-sm font-semibold">{status.user.display_name || status.user.username}</p>
-          <p className="text-xs text-muted-foreground">@{status.user.username} · {status.user.role}</p>
-        </div>
-        <DropdownMenuItem onSelect={() => navigate({ to: "/settings" })}>Account & change password</DropdownMenuItem>
-        <DropdownMenuItem className="p-0 focus:bg-transparent" onSelect={(e) => e.preventDefault()}>
-          <HoldButton
-            variant="ghost"
-            size="sm"
-            holdMs={900}
-            holdingLabel="Keep holding…"
-            className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-sm font-normal text-destructive hover:bg-destructive/10 hover:text-destructive"
-            onHold={signOut}
-          >
-            <LogOut className="h-4 w-4" /> Hold to sign out
-          </HoldButton>
+      <DropdownMenuContent align="end" className="w-60">
+        {user ? (
+          <div className="px-2 py-1.5">
+            <p className="text-sm font-semibold">{user.display_name || user.username}</p>
+            <p className="text-xs text-muted-foreground">@{user.username} · {user.role}</p>
+          </div>
+        ) : (
+          <div className="px-2 py-1.5">
+            <p className="text-sm font-semibold">Local workspace</p>
+            <p className="text-xs text-muted-foreground">
+              {status ? "Browser mode — no account sign-in." : "Checking the local backend…"}
+            </p>
+          </div>
+        )}
+        <DropdownMenuItem onSelect={() => navigate({ to: "/settings" })}>
+          {python ? "Account & change password" : "Settings"}
         </DropdownMenuItem>
+        {python && user && (
+          <DropdownMenuItem className="p-0 focus:bg-transparent" onSelect={(e) => e.preventDefault()}>
+            <HoldButton
+              variant="ghost"
+              size="sm"
+              holdMs={900}
+              holdingLabel="Keep holding…"
+              className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-sm font-normal text-destructive hover:bg-destructive/10 hover:text-destructive"
+              onHold={signOut}
+            >
+              <LogOut className="h-4 w-4" /> Hold to sign out
+            </HoldButton>
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -415,7 +435,9 @@ export function AppShell() {
           <StatusChips />
           <div className="ml-auto flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
             <Clock />
-            <WhatsOn />
+            <div className="hidden 2xl:flex">
+              <WhatsOn />
+            </div>
             <Notifications />
             <QuickCreate />
             <AccountMenu />

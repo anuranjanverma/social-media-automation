@@ -1,6 +1,18 @@
 import { Link } from "@tanstack/react-router";
+import {
+  BookOpen,
+  CalendarDays,
+  CheckCircle2,
+  Database,
+  Megaphone,
+  PenLine,
+  ShieldCheck,
+  Sparkles,
+  Workflow,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { PublicHeaderActions } from "@/components/public-chrome";
+import { attachMagnetic } from "@/lib/magnetic";
 import { cn } from "@/lib/utils";
 
 /**
@@ -474,10 +486,10 @@ function StaticStage() {
       </h1>
       <p className="hr-static-cap">AI drafts. You approve. Publishing runs on schedule.</p>
       <div className="hr-static-cta">
-        <Link to="/dashboard" className="hr-btn hr-btn-primary">
+        <Link to="/dashboard" className="hr-btn hr-btn-primary" data-magnetic="0.25">
           Open the studio
         </Link>
-        <Link to="/contact" className="hr-btn hr-btn-ghost">
+        <Link to="/contact" className="hr-btn hr-btn-ghost" data-magnetic="0.25">
           Let&apos;s talk
         </Link>
       </div>
@@ -493,10 +505,111 @@ function StaticStage() {
   );
 }
 
+/* ---------- info section shown after the ribbon ---------- */
+const FEATURES = [
+  { icon: CalendarDays, title: "Global & client calendars", body: "Plan event calendars by hand or let AI fill observances, awareness days and campaigns." },
+  { icon: Sparkles, title: "AI Content Studio", body: "Draft posts and articles in your brand voice, from approved calendar entries." },
+  { icon: PenLine, title: "Brand voices", body: "Keep tone, audience and guidelines per client so drafts stay on-brand." },
+  { icon: CheckCircle2, title: "Approve before publishing", body: "Nothing is scheduled or sent until you review and approve it." },
+  { icon: Megaphone, title: "Campaigns & posts", body: "Group posts into campaigns and track every approval and publish attempt." },
+  { icon: Workflow, title: "Background automation", body: "The local worker publishes approved posts on schedule and syncs status." },
+  { icon: BookOpen, title: "Blog & WordPress", body: "Write articles and publish to WordPress.com or self-hosted sites." },
+  { icon: ShieldCheck, title: "Private by design", body: "Your data stays on your PC in a local SQLite file you control." },
+  { icon: Database, title: "Backups & export", body: "One-click verified backups and restore when you need them." },
+];
+
+const STEPS = [
+  ["Plan", "Create a global or client calendar and generate events with your preferred AI provider."],
+  ["Create", "Draft posts and long-form articles from approved events and brand voice guidelines."],
+  ["Approve", "Review every draft. Only approved items can be scheduled or published."],
+  ["Publish", "The local worker publishes on schedule and records each attempt in the activity log."],
+] as const;
+
+function HomeInfo() {
+  return (
+    <section className="hr-info" id="features" aria-labelledby="hr-features-title">
+      <div className="hr-info-inner">
+        <p className="hr-info-eyebrow">Everything in one studio</p>
+        <h2 id="hr-features-title" className="hr-info-title">
+          A season of content, planned and published from your own PC.
+        </h2>
+        <p className="hr-info-lede">
+          Built for freelancers and small teams who manage social content for a handful of clients. Every draft, schedule
+          and approval lives in a local SQLite database on your PC — nothing is uploaded to us.
+        </p>
+
+        <ul className="hr-features">
+          {FEATURES.map((f) => (
+            <li key={f.title} className="hr-feature">
+              <f.icon className="hr-feature-icon" aria-hidden="true" />
+              <h3>{f.title}</h3>
+              <p>{f.body}</p>
+            </li>
+          ))}
+        </ul>
+
+        <div className="hr-steps-wrap">
+          <div>
+            <p className="hr-info-eyebrow">How it works</p>
+            <h2 className="hr-info-title hr-steps-title">Four steps, fully under your control</h2>
+            <p className="hr-info-lede">
+              Run it locally with <code className="hr-code">python main.py</code>, or use browser-only mode with no backend
+              at all.
+            </p>
+          </div>
+          <ol className="hr-steps">
+            {STEPS.map(([title, body], i) => (
+              <li key={title} className="hr-step">
+                <span className="hr-step-no" aria-hidden="true">
+                  {i + 1}
+                </span>
+                <h3>{title}</h3>
+                <p>{body}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+
+        <div className="hr-cta-band">
+          <div>
+            <p className="hr-info-eyebrow">Ready when you are</p>
+            <h2 className="hr-info-title">Open the studio and plan your next campaign.</h2>
+            <p className="hr-info-lede">
+              Nothing goes out without your approval. Your data stays on your computer.
+            </p>
+          </div>
+          <div className="hr-cta-actions">
+            <Link to="/dashboard" className="hr-btn hr-btn-primary" data-magnetic="0.25">
+              Open the studio
+            </Link>
+            <Link to="/contact" className="hr-btn hr-btn-ghost" data-magnetic="0.25">
+              Let&apos;s talk
+            </Link>
+          </div>
+        </div>
+
+        <div className="hr-info-foot">
+          <Link to="/" className="hr-logo" aria-label="Social AI home">
+            <img src="/logo-light.svg" alt="Social AI" width={502} height={106} />
+          </Link>
+          <nav aria-label="Public pages" className="hr-info-links">
+            <Link to="/about">About</Link>
+            <Link to="/privacy">Privacy Policy</Link>
+            <Link to="/terms">Terms &amp; Conditions</Link>
+            <Link to="/contact">Contact</Link>
+          </nav>
+          <p className="hr-info-copy">© {new Date().getFullYear()} SocialAI Studio. Your data stays on your computer.</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 /* ---------- page ---------- */
 export function HomeRibbon() {
   const [mode, setMode] = useState<"static" | "live">("static");
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const l1Ref = useRef<HTMLDivElement | null>(null);
@@ -578,12 +691,18 @@ export function HomeRibbon() {
     };
   }, [mode]);
 
+  // Magnetic hover for the page's buttons/pills. Re-attach when the stage swaps.
+  useEffect(() => {
+    if (!rootRef.current) return;
+    return attachMagnetic(rootRef.current);
+  }, [mode]);
+
   const go = (dir: number) => {
     window.scrollBy({ top: dir * window.innerHeight * 0.86, behavior: "smooth" });
   };
 
   return (
-    <div className={cn("home-ribbon", mode === "live" ? "is-live" : "is-static")}>
+    <div ref={rootRef} className={cn("home-ribbon", mode === "live" ? "is-live" : "is-static")}>
       <div className="hr-track" ref={trackRef}>
         <main className="hr-stage">
           <header className="hr-top">
@@ -600,7 +719,7 @@ export function HomeRibbon() {
                 </button>
               </div>
             )}
-            <PublicHeaderActions />
+            <PublicHeaderActions magnetic />
           </header>
 
           {mode === "live" ? (
@@ -623,7 +742,7 @@ export function HomeRibbon() {
               <div className="hr-rule" ref={ruleRef} aria-hidden="true" />
               <canvas ref={canvasRef} className="hr-gl" aria-hidden="true" />
               <div className="hr-hint-wrap" ref={hintRef}>
-                <Link to="/dashboard" className="hr-hint">
+                <Link to="/dashboard" className="hr-hint" data-magnetic="0.2">
                   START A CAMPAIGN →
                 </Link>
               </div>
@@ -645,12 +764,13 @@ export function HomeRibbon() {
               POSTS<span className="hr-slash">/</span>ARTICLES<span className="hr-slash">/</span>EVENTS
               <span className="hr-slash">/</span>CAMPAIGNS
             </div>
-            <Link to="/dashboard" className="hr-cta">
+            <Link to="/dashboard" className="hr-cta" data-magnetic="0.2">
               OPEN THE STUDIO
             </Link>
           </footer>
         </main>
       </div>
+      <HomeInfo />
     </div>
   );
 }

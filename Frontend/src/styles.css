@@ -1257,3 +1257,245 @@ body:has(.public-dark) {
   }
 }
 
+/* Magnetic buttons: JS lerps the translate per frame; this only hints the compositor. */
+.home-ribbon [data-magnetic] {
+  will-change: transform;
+}
+
+/* ==========================================================================
+ * Home info section (after the ribbon) — scoped under .home-ribbon
+ * ========================================================================== */
+.home-ribbon .hr-info {
+  position: relative;
+  background: var(--hr-bg);
+  border-top: 1px solid var(--hr-line);
+  padding: clamp(56px, 8vw, 104px) 32px 48px;
+}
+.home-ribbon .hr-info::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 360px;
+  background:
+    radial-gradient(50% 100% at 18% 0%, rgba(73, 103, 255, 0.14), transparent 70%),
+    radial-gradient(46% 90% at 88% 0%, rgba(255, 138, 76, 0.08), transparent 70%);
+  pointer-events: none;
+}
+.home-ribbon .hr-info-inner {
+  position: relative;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+.home-ribbon .hr-info-eyebrow {
+  margin: 0;
+  color: var(--hr-mid);
+  font: 400 12px var(--hr-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.home-ribbon .hr-info-title {
+  margin: 14px 0 0;
+  max-width: 22ch;
+  color: var(--hr-ink);
+  font-size: clamp(30px, 4.4vw, 56px);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.04em;
+}
+.home-ribbon .hr-info-lede {
+  margin: 18px 0 0;
+  max-width: 62ch;
+  color: var(--hr-mid);
+  font-size: 15px;
+  line-height: 1.65;
+}
+.home-ribbon .hr-code {
+  padding: 1px 6px;
+  border: 1px solid var(--hr-line);
+  border-radius: 5px;
+  background: rgba(244, 241, 234, 0.06);
+  color: var(--hr-ink);
+  font: 400 12.5px var(--hr-mono);
+  white-space: nowrap;
+}
+
+/* feature grid */
+.home-ribbon .hr-features {
+  margin: 40px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.home-ribbon .hr-feature {
+  border: 1px solid var(--hr-line);
+  border-radius: 14px;
+  background: #121215;
+  padding: 22px;
+}
+.home-ribbon .hr-feature-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--hr-ink);
+}
+.home-ribbon .hr-feature h3 {
+  margin: 16px 0 0;
+  color: var(--hr-ink);
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.home-ribbon .hr-feature p {
+  margin: 8px 0 0;
+  color: var(--hr-mid);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+/* how it works */
+.home-ribbon .hr-steps-wrap {
+  margin-top: clamp(56px, 8vw, 96px);
+  display: grid;
+  gap: 28px;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr);
+  align-items: start;
+}
+.home-ribbon .hr-steps-title {
+  font-size: clamp(26px, 3.4vw, 42px);
+}
+.home-ribbon .hr-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.home-ribbon .hr-step {
+  border: 1px solid var(--hr-line);
+  border-radius: 14px;
+  background: #121215;
+  padding: 22px;
+}
+.home-ribbon .hr-step-no {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--hr-line);
+  border-radius: 50%;
+  color: var(--hr-ink);
+  font: 400 12px var(--hr-mono);
+}
+.home-ribbon .hr-step h3 {
+  margin: 14px 0 0;
+  color: var(--hr-ink);
+  font-size: 17px;
+  font-weight: 500;
+}
+.home-ribbon .hr-step p {
+  margin: 6px 0 0;
+  color: var(--hr-mid);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+/* CTA band */
+.home-ribbon .hr-cta-band {
+  margin-top: clamp(56px, 8vw, 96px);
+  padding: clamp(26px, 4vw, 44px);
+  border: 1px solid var(--hr-line);
+  border-radius: 18px;
+  background:
+    radial-gradient(60% 120% at 0% 0%, rgba(73, 103, 255, 0.22), transparent 70%),
+    #121215;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+.home-ribbon .hr-cta-band .hr-info-title {
+  max-width: 20ch;
+  font-size: clamp(26px, 3.2vw, 40px);
+}
+.home-ribbon .hr-cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.home-ribbon .hr-cta-actions .hr-btn {
+  height: 46px;
+  padding: 0 24px;
+}
+
+/* footer */
+.home-ribbon .hr-info-foot {
+  margin-top: clamp(48px, 6vw, 72px);
+  padding-top: 24px;
+  border-top: 1px solid var(--hr-line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 24px;
+}
+.home-ribbon .hr-info-foot .hr-logo img {
+  height: 26px;
+}
+.home-ribbon .hr-info-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  font-size: 13px;
+}
+.home-ribbon .hr-info-links a {
+  color: var(--hr-mid);
+  text-decoration: none;
+}
+.home-ribbon .hr-info-links a:hover {
+  color: var(--hr-ink);
+}
+.home-ribbon .hr-info-links a:focus-visible {
+  outline: 2px solid var(--hr-ink);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+.home-ribbon .hr-info-copy {
+  margin: 0 0 0 auto;
+  color: var(--hr-mid);
+  font: 400 12px var(--hr-mono);
+  letter-spacing: 0.02em;
+}
+
+@media (max-width: 900px) {
+  .home-ribbon .hr-features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home-ribbon .hr-steps-wrap {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .home-ribbon .hr-info {
+    padding: 48px 16px 36px;
+  }
+  .home-ribbon .hr-features,
+  .home-ribbon .hr-steps {
+    grid-template-columns: 1fr;
+    margin-top: 28px;
+  }
+  .home-ribbon .hr-steps-wrap {
+    margin-top: 48px;
+  }
+  .home-ribbon .hr-cta-band {
+    margin-top: 48px;
+    align-items: flex-start;
+  }
+  .home-ribbon .hr-info-copy {
+    margin-left: 0;
+  }
+}
+
+

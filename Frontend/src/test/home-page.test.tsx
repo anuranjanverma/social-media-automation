@@ -84,4 +84,50 @@ describe("public home page (Plan in Motion)", () => {
     expect(screen.queryByText(/publishing verified/i)).toBeNull();
     expect(screen.queryByText(/connected · scheduled/i)).toBeNull();
   });
+
+  it("adds the information section after the ribbon with real feature and step content", async () => {
+    renderHome();
+    await screen.findByRole("heading", { name: "Plan in motion" });
+
+    const info = document.getElementById("features");
+    expect(info).not.toBeNull();
+    expect(within(info!).getByRole("heading", { name: /A season of content, planned and published/i })).toBeInTheDocument();
+
+    for (const title of [
+      "Global & client calendars",
+      "AI Content Studio",
+      "Brand voices",
+      "Approve before publishing",
+      "Campaigns & posts",
+      "Background automation",
+      "Blog & WordPress",
+      "Private by design",
+      "Backups & export",
+    ]) {
+      expect(within(info!).getByRole("heading", { name: title })).toBeInTheDocument();
+    }
+
+    for (const step of ["Plan", "Create", "Approve", "Publish"]) {
+      expect(within(info!).getByRole("heading", { name: step })).toBeInTheDocument();
+    }
+
+    // The info section's own links point to real destinations and close the page.
+    const links = within(info!).getAllByRole("link");
+    for (const link of links) expect(link.getAttribute("href")).not.toBe("#");
+    const footer = within(info!).getByRole("navigation", { name: "Public pages" });
+    expect(within(footer).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
+      "/about",
+      "/privacy",
+      "/terms",
+      "/contact",
+    ]);
+  });
+
+  it("marks the buttons as magnetic", async () => {
+    renderHome();
+    await screen.findByRole("heading", { name: "Plan in motion" });
+    for (const link of screen.getAllByRole("link", { name: /Open the studio|Let's talk/i })) {
+      expect(link).toHaveAttribute("data-magnetic");
+    }
+  });
 });

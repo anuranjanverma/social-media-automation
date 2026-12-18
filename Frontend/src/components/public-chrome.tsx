@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-const PUBLIC_LINKS = [
+export const PUBLIC_LINKS = [
   { to: "/about", label: "About" },
   { to: "/privacy", label: "Privacy Policy" },
   { to: "/terms", label: "Terms & Conditions" },
@@ -22,7 +22,7 @@ export const PUBLIC_FONT_LINKS = [
  * Header actions for the dark public pages: the contact pill and the
  * public-pages menu (keyboard accessible, closes on outside click or Escape).
  */
-export function PublicHeaderActions() {
+export function PublicHeaderActions({ magnetic = false }: { magnetic?: boolean } = {}) {
   const [menuOpen, setMenuOpen] = useState(false);
   const actsRef = useRef<HTMLDivElement | null>(null);
 
@@ -44,7 +44,7 @@ export function PublicHeaderActions() {
 
   return (
     <div className="hr-acts" ref={actsRef}>
-      <Link to="/contact" className="hr-pill hr-talk">
+      <Link to="/contact" className="hr-pill hr-talk" data-magnetic={magnetic ? "0.3" : undefined}>
         <i className="hr-dot" aria-hidden="true" />
         LET&apos;S TALK
       </Link>
@@ -54,6 +54,7 @@ export function PublicHeaderActions() {
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-controls="public-menu"
+        data-magnetic={magnetic ? "0.3" : undefined}
         onClick={() => setMenuOpen((open) => !open)}
       >
         MENU

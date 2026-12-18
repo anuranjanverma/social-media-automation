@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Activity, AlertTriangle, CalendarCheck, CalendarClock, CalendarDays, CheckCircle2, Cpu, Plus, Send, Server, Wand2 } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
 import { CategoryChip, StatusBadge } from "@/components/status-badge";
-import { Button } from "@/components/ui/button";
+import { MagneticButton } from "@/components/action-buttons";
 import { envQuery } from "@/lib/hooks";
 import { formatMDY, formatTime12 } from "@/lib/dates";
 import { effectiveTime } from "@/lib/planner";
@@ -47,8 +47,8 @@ function Dashboard() {
         subtitle="Everything here is counted from your local database."
         actions={
           <>
-            <Button asChild variant="outline"><Link to="/planner" search={{ new: true }}><Plus /> New calendar</Link></Button>
-            <Button asChild variant="highlight"><Link to="/planner" search={{ new: true, ai: true }}><Wand2 /> Generate events</Link></Button>
+            <MagneticButton asChild variant="outline"><Link to="/planner" search={{ new: true }}><Plus /> New calendar</Link></MagneticButton>
+            <MagneticButton asChild variant="highlight"><Link to="/planner" search={{ new: true, ai: true }}><Wand2 /> Generate events</Link></MagneticButton>
           </>
         }
       />

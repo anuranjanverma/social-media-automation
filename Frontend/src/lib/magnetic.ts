@@ -19,6 +19,8 @@ export function attachMagnetic(root: HTMLElement): () => void {
   if (window.matchMedia?.("(hover: none)").matches) return () => {};
 
   const els = Array.from(root.querySelectorAll<HTMLElement>("[data-magnetic]"));
+  // A single button can be its own root: include it when it carries the attribute.
+  if (root.hasAttribute("data-magnetic")) els.unshift(root);
   if (els.length === 0) return () => {};
 
   const cur = new Map<HTMLElement, Point>();

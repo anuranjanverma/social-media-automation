@@ -31,6 +31,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HoldButton, MagneticButton } from "@/components/action-buttons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -234,9 +235,9 @@ function QuickCreate() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="highlight" size="sm" className="h-9" aria-label="Quick create">
+        <MagneticButton variant="highlight" size="sm" className="h-9" aria-label="Quick create">
           <Plus /> <span className="hidden sm:inline">Create</span>
-        </Button>
+        </MagneticButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => navigate({ to: "/planner" })}>Open Global Calendar</DropdownMenuItem>
@@ -362,7 +363,18 @@ function AccountMenu() {
           <p className="text-xs text-muted-foreground">@{status.user.username} · {status.user.role}</p>
         </div>
         <DropdownMenuItem onSelect={() => navigate({ to: "/settings" })}>Account & change password</DropdownMenuItem>
-        <DropdownMenuItem onSelect={signOut}><LogOut className="h-4 w-4" /> Sign out</DropdownMenuItem>
+        <DropdownMenuItem className="p-0 focus:bg-transparent" onSelect={(e) => e.preventDefault()}>
+          <HoldButton
+            variant="ghost"
+            size="sm"
+            holdMs={900}
+            holdingLabel="Keep holding…"
+            className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-sm font-normal text-destructive hover:bg-destructive/10 hover:text-destructive"
+            onHold={signOut}
+          >
+            <LogOut className="h-4 w-4" /> Hold to sign out
+          </HoldButton>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

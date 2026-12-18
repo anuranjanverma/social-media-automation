@@ -6,6 +6,7 @@ import { CheckCircle2, Cpu, FlaskConical, Loader2, Pencil, Plus, Trash2, XCircle
 import { toast } from "sonner";
 import { EmptyState, PageHeader } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
+import { MagneticButton } from "@/components/action-buttons";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
@@ -178,12 +179,12 @@ function ProvidersPage() {
         actions={
           <>
             <Button variant="outline" onClick={addTest}><FlaskConical /> Add Test provider</Button>
-            <Button variant="highlight" onClick={() => setEditing("new")}><Plus /> Add provider</Button>
+            <MagneticButton variant="highlight" onClick={() => setEditing("new")}><Plus /> Add provider</MagneticButton>
           </>
         }
       />
       {!isLoading && list.length === 0 ? (
-        <EmptyState icon={Cpu} title="No AI providers" body="Add OpenAI, Claude, Gemini, NVIDIA NIM, Perplexity, Ollama or any compatible API. The Test provider gives fixed answers so you can try the planner without a key." action={<Button variant="highlight" onClick={() => setEditing("new")}><Plus /> Add provider</Button>} />
+        <EmptyState icon={Cpu} title="No AI providers" body="Add OpenAI, Claude, Gemini, NVIDIA NIM, Perplexity, Ollama or any compatible API. The Test provider gives fixed answers so you can try the planner without a key." action={<MagneticButton variant="highlight" onClick={() => setEditing("new")}><Plus /> Add provider</MagneticButton>} />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {list.map((p) => (

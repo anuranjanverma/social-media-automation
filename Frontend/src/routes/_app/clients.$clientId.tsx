@@ -9,6 +9,7 @@ import { ClientPosts } from "@/components/client-posts";
 import { EventWorkspace } from "@/components/event-workspace";
 import { IndustrySelect } from "@/components/industry-select";
 import { Button } from "@/components/ui/button";
+import { MagneticButton } from "@/components/action-buttons";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -74,7 +75,7 @@ function ClientSchedulerPage() {
             </div>
           )}
         </div>
-        <Button variant="highlight" onClick={openNew}><Plus /> New calendar</Button>
+        <MagneticButton variant="highlight" onClick={openNew}><Plus /> New calendar</MagneticButton>
       </div>
 
       <ClientPosts clientId={clientId} />
@@ -82,7 +83,7 @@ function ClientSchedulerPage() {
       <ClientOAuth client={client} />
 
       {(calendars ?? []).length === 0 ? (
-        <EmptyState icon={CalendarDays} title="No calendars for this client" body="Create the client's first calendar, then add events and set posting times." action={<Button variant="highlight" onClick={openNew}><Plus /> New calendar</Button>} />
+        <EmptyState icon={CalendarDays} title="No calendars for this client" body="Create the client's first calendar, then add events and set posting times." action={<MagneticButton variant="highlight" onClick={openNew}><Plus /> New calendar</MagneticButton>} />
       ) : (
         <>
           <div className="flex flex-wrap items-end gap-3 rounded-2xl border bg-card p-4 shadow-soft">
@@ -132,7 +133,7 @@ function ClientSchedulerPage() {
               </Select>
             </div>
           </div>
-          <DialogFooter><Button onClick={create}>Create calendar</Button></DialogFooter>
+          <DialogFooter><MagneticButton onClick={create}>Create calendar</MagneticButton></DialogFooter>
         </DialogContent>
       </Dialog>
 

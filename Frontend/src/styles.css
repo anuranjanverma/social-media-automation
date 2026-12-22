@@ -1308,6 +1308,8 @@ body:has(.public-dark) {
   background: var(--hr-bg);
   border-top: 1px solid var(--hr-line);
   padding: clamp(56px, 8vw, 104px) 32px 48px;
+  /* cards slide in horizontally; keep the off-screen part from scrolling the page */
+  overflow-x: clip;
 }
 .home-ribbon .hr-info::before {
   content: "";
@@ -1537,12 +1539,13 @@ body:has(.public-dark) {
 }
 
 /* scroll-linked reveal for the info section: --rv is driven per frame by
- * HomeInfo (0 = out, 1 = in), so cards slide out-to-in scrolling down and
- * back in-to-out scrolling up. */
+ * HomeInfo (0 = out, 1 = in), so cards slide in from the left/right toward the
+ * centre scrolling down and back out again scrolling up. */
 .hr-info.hr-reveal-armed [data-reveal] {
   --rv: 1;
+  --rvx: -92px;
   opacity: var(--rv);
-  transform: translate3d(0, calc((1 - var(--rv)) * 76px), 0) scale(calc(0.9 + var(--rv) * 0.1));
+  transform: translate3d(calc((1 - var(--rv)) * var(--rvx)), 0, 0) scale(calc(0.94 + var(--rv) * 0.06));
   transition:
     border-color 0.25s ease,
     background-color 0.25s ease,

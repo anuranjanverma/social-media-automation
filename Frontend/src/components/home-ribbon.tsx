@@ -526,6 +526,20 @@ const STEPS = [
   ["Publish", "The local worker publishes on schedule and records each attempt in the activity log."],
 ] as const;
 
+/* Horizontal entry direction for the scroll-linked reveal: even items come in
+ * from the left, odd items from the right, toward the centre. */
+const FROM_LEFT = { "--rvx": "-92px" } as React.CSSProperties;
+const FROM_RIGHT = { "--rvx": "92px" } as React.CSSProperties;
+const fromSide = (i: number) => (i % 2 === 0 ? FROM_LEFT : FROM_RIGHT);
+/* 3-column feature grid: left column comes in from the left, right column from
+ * the right, middle column alternates by row. */
+const featureSide = (i: number) => {
+  const col = i % 3;
+  if (col === 0) return FROM_LEFT;
+  if (col === 2) return FROM_RIGHT;
+  return Math.floor(i / 3) % 2 === 0 ? FROM_LEFT : FROM_RIGHT;
+};
+
 function HomeInfo() {
   const rootRef = useRef<HTMLElement | null>(null);
 
@@ -575,20 +589,32 @@ function HomeInfo() {
   return (
     <section ref={rootRef} className="hr-info" id="features" aria-labelledby="hr-features-title">
       <div className="hr-info-inner">
-        <p className="hr-info-eyebrow" data-reveal data-stagger="0">
+        <p className="hr-info-eyebrow" data-reveal data-stagger="0" style={FROM_LEFT}>
           Everything in one studio
         </p>
-        <h2 id="hr-features-title" className="hr-info-title" data-reveal data-stagger="0.04">
+        <h2
+          id="hr-features-title"
+          className="hr-info-title"
+          data-reveal
+          data-stagger="0.04"
+          style={FROM_LEFT}
+        >
           A season of content, planned and published from your own PC.
         </h2>
-        <p className="hr-info-lede" data-reveal data-stagger="0.08">
+        <p className="hr-info-lede" data-reveal data-stagger="0.08" style={FROM_RIGHT}>
           Built for freelancers and small teams who manage social content for a handful of clients. Every draft, schedule
           and approval lives in a local SQLite database on your PC — nothing is uploaded to us.
         </p>
 
         <ul className="hr-features">
           {FEATURES.map((f, i) => (
-            <li key={f.title} className="hr-feature" data-reveal data-stagger={(i % 3) * 0.12}>
+            <li
+              key={f.title}
+              className="hr-feature"
+              data-reveal
+              data-stagger={(i % 3) * 0.12}
+              style={featureSide(i)}
+            >
               <f.icon className="hr-feature-icon" aria-hidden="true" />
               <h3>{f.title}</h3>
               <p>{f.body}</p>
@@ -597,7 +623,7 @@ function HomeInfo() {
         </ul>
 
         <div className="hr-steps-wrap">
-          <div data-reveal data-stagger="0">
+          <div data-reveal data-stagger="0" style={FROM_LEFT}>
             <p className="hr-info-eyebrow">How it works</p>
             <h2 className="hr-info-title hr-steps-title">Four steps, fully under your control</h2>
             <p className="hr-info-lede">
@@ -607,7 +633,13 @@ function HomeInfo() {
           </div>
           <ol className="hr-steps">
             {STEPS.map(([title, body], i) => (
-              <li key={title} className="hr-step" data-reveal data-stagger={i * 0.1}>
+              <li
+                key={title}
+                className="hr-step"
+                data-reveal
+                data-stagger={i * 0.1}
+                style={fromSide(i)}
+              >
                 <span className="hr-step-no" aria-hidden="true">
                   {i + 1}
                 </span>
@@ -618,7 +650,7 @@ function HomeInfo() {
           </ol>
         </div>
 
-        <div className="hr-cta-band" data-reveal data-stagger="0">
+        <div className="hr-cta-band" data-reveal data-stagger="0" style={FROM_LEFT}>
           <div>
             <p className="hr-info-eyebrow">Ready when you are</p>
             <h2 className="hr-info-title">Open the studio and plan your next campaign.</h2>
@@ -636,7 +668,7 @@ function HomeInfo() {
           </div>
         </div>
 
-        <div className="hr-info-foot" data-reveal>
+        <div className="hr-info-foot" data-reveal style={FROM_RIGHT}>
           <Link to="/" className="hr-logo" aria-label="Social AI home">
             <img src="/logo-light.svg" alt="Social AI" width={502} height={106} />
           </Link>

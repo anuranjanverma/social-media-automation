@@ -147,6 +147,14 @@ describe("public home page (Plan in Motion)", () => {
     expect(revealEls.length).toBeGreaterThanOrEqual(9 + 4);
     // jsdom rects are zero-height at the top: progress is 1, so nothing is hidden.
     for (const el of revealEls) expect(Number(el.style.getPropertyValue("--rv"))).toBeGreaterThan(0.99);
+
+    // Cards enter horizontally: left column from the left, right column from the right.
+    const features = info.querySelectorAll<HTMLElement>(".hr-feature");
+    expect(features[0].style.getPropertyValue("--rvx")).toBe("-92px");
+    expect(features[2].style.getPropertyValue("--rvx")).toBe("92px");
+    const steps = info.querySelectorAll<HTMLElement>(".hr-step");
+    expect(steps[0].style.getPropertyValue("--rvx")).toBe("-92px");
+    expect(steps[1].style.getPropertyValue("--rvx")).toBe("92px");
   });
 
   it("marks the buttons as magnetic", async () => {

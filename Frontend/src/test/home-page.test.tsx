@@ -31,8 +31,22 @@ describe("public home page (Plan in Motion)", () => {
     renderHome();
     expect(await screen.findByRole("heading", { name: "Plan in motion" })).toBeInTheDocument();
     expect(screen.getByTestId("home-static-stage")).toBeInTheDocument();
-    expect(screen.getByText(/Illustrative preview/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Illustrative preview/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Illustrative visuals/)).toBeInTheDocument();
+  });
+
+  it("renders the calendar hero above the ribbon with sample events that select a day", async () => {
+    renderHome();
+    expect(
+      await screen.findByRole("heading", { name: /Your calendar, already planned/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("grid", { name: /sample calendar/i })).toBeInTheDocument();
+
+    const chip = screen.getByRole("button", { name: /World Soil Day/i });
+    expect(chip).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(chip);
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Dec 5 · World Soil Day/i)).toBeInTheDocument();
   });
 
   it("links every action to a real destination and never to a dead href", async () => {

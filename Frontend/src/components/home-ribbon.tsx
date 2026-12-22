@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { PublicHeaderActions } from "@/components/public-chrome";
+import { HomeTop } from "@/components/home-top";
 import { attachMagnetic } from "@/lib/magnetic";
 import { cn } from "@/lib/utils";
 
@@ -703,72 +704,76 @@ export function HomeRibbon() {
 
   return (
     <div ref={rootRef} className={cn("home-ribbon", mode === "live" ? "is-live" : "is-static")}>
-      <div className="hr-track" ref={trackRef}>
-        <main className="hr-stage">
-          <header className="hr-top">
-            <Link to="/" className="hr-logo" aria-label="Social AI home">
-              <img src="/logo-light.svg" alt="Social AI" width={502} height={106} />
-            </Link>
-            {mode === "live" && (
-              <div className="hr-pager" ref={pagerRef}>
-                <button type="button" aria-label="Back one screen" onClick={() => go(-1)}>
-                  ←
-                </button>
-                <button type="button" aria-label="Forward one screen" onClick={() => go(1)}>
-                  →
-                </button>
-              </div>
-            )}
-            <PublicHeaderActions magnetic />
-          </header>
-
-          {mode === "live" ? (
-            <>
-              <h1 className="hr-h1" aria-label="Plan in motion">
-                <span className="hr-hl hr-l1" aria-hidden="true" ref={l1Ref}>
-                  <span>PLAN IN</span>
-                </span>
-                <span className="hr-hl hr-l2" aria-hidden="true" ref={l2Ref}>
-                  <span>MOTION</span>
-                </span>
-              </h1>
-              <div className="hr-cap" ref={capRef}>
-                AI drafts. You approve. Publishing runs on schedule.
-              </div>
-              <div className="hr-glow" ref={glowRef} aria-hidden="true" />
-              <div className="hr-cross" ref={crossRef} aria-hidden="true">
-                <i>+</i>
-              </div>
-              <div className="hr-rule" ref={ruleRef} aria-hidden="true" />
-              <canvas ref={canvasRef} className="hr-gl" aria-hidden="true" />
-              <div className="hr-hint-wrap" ref={hintRef}>
-                <Link to="/dashboard" className="hr-hint" data-magnetic="0.2">
-                  START A CAMPAIGN →
-                </Link>
-              </div>
-              <div className="hr-name" ref={nameRef} aria-hidden="true" />
-            </>
-          ) : (
-            <StaticStage />
+      <div className="hr-flow">
+        <header className="hr-top">
+          <Link to="/" className="hr-logo" aria-label="Social AI home">
+            <img src="/logo-light.svg" alt="Social AI" width={502} height={106} />
+          </Link>
+          {mode === "live" && (
+            <div className="hr-pager" ref={pagerRef}>
+              <button type="button" aria-label="Back one screen" onClick={() => go(-1)}>
+                ←
+              </button>
+              <button type="button" aria-label="Forward one screen" onClick={() => go(1)}>
+                →
+              </button>
+            </div>
           )}
+          <PublicHeaderActions magnetic />
+        </header>
 
-          <footer className="hr-bot">
-            <div>
-              <p>
-                Plan, draft, review and publish every client&apos;s calendar in one studio. Nothing goes out without your
-                approval, and analytics only counts what actually published.
-              </p>
-              <p className="hr-note">Illustrative visuals · Pexels stock clips</p>
-            </div>
-            <div className="hr-mid" aria-hidden="true">
-              POSTS<span className="hr-slash">/</span>ARTICLES<span className="hr-slash">/</span>EVENTS
-              <span className="hr-slash">/</span>CAMPAIGNS
-            </div>
-            <Link to="/dashboard" className="hr-cta" data-magnetic="0.2">
-              OPEN THE STUDIO
-            </Link>
-          </footer>
-        </main>
+        <HomeTop />
+
+        <div className="hr-track" ref={trackRef}>
+          <main className="hr-stage">
+            {mode === "live" ? (
+              <>
+                <h1 className="hr-h1" aria-label="Plan in motion">
+                  <span className="hr-hl hr-l1" aria-hidden="true" ref={l1Ref}>
+                    <span>PLAN IN</span>
+                  </span>
+                  <span className="hr-hl hr-l2" aria-hidden="true" ref={l2Ref}>
+                    <span>MOTION</span>
+                  </span>
+                </h1>
+                <div className="hr-cap" ref={capRef}>
+                  AI drafts. You approve. Publishing runs on schedule.
+                </div>
+                <div className="hr-glow" ref={glowRef} aria-hidden="true" />
+                <div className="hr-cross" ref={crossRef} aria-hidden="true">
+                  <i>+</i>
+                </div>
+                <div className="hr-rule" ref={ruleRef} aria-hidden="true" />
+                <canvas ref={canvasRef} className="hr-gl" aria-hidden="true" />
+                <div className="hr-hint-wrap" ref={hintRef}>
+                  <Link to="/dashboard" className="hr-hint" data-magnetic="0.2">
+                    START A CAMPAIGN →
+                  </Link>
+                </div>
+                <div className="hr-name" ref={nameRef} aria-hidden="true" />
+              </>
+            ) : (
+              <StaticStage />
+            )}
+
+            <footer className="hr-bot">
+              <div>
+                <p>
+                  Plan, draft, review and publish every client&apos;s calendar in one studio. Nothing goes out without your
+                  approval, and analytics only counts what actually published.
+                </p>
+                <p className="hr-note">Illustrative visuals · Pexels stock clips</p>
+              </div>
+              <div className="hr-mid" aria-hidden="true">
+                POSTS<span className="hr-slash">/</span>ARTICLES<span className="hr-slash">/</span>EVENTS
+                <span className="hr-slash">/</span>CAMPAIGNS
+              </div>
+              <Link to="/dashboard" className="hr-cta" data-magnetic="0.2">
+                OPEN THE STUDIO
+              </Link>
+            </footer>
+          </main>
+        </div>
       </div>
       <HomeInfo />
     </div>

@@ -529,8 +529,9 @@ const STEPS = [
 function HomeInfo() {
   const rootRef = useRef<HTMLElement | null>(null);
 
-  // Reveal cards on scroll. Elements already on screen are marked visible before
-  // arming, so there is no flash and no hidden content without JS/IO.
+  // Scroll-linked reveal: each card's --rv runs 0 → 1 as it enters the viewport
+  // from the bottom and 1 → 0 again when scrolling back up, so cards slide
+  // out-to-in going down and in-to-out going up. Skipped for reduced motion.
   useEffect(() => {
     const root = rootRef.current;
     if (!root || typeof window === "undefined") return;
@@ -539,59 +540,55 @@ function HomeInfo() {
     const els = Array.from(root.querySelectorAll<HTMLElement>("[data-reveal]"));
     if (els.length === 0) return;
 
-    const show = (el: Element) => el.classList.add("is-inview");
-    let io: IntersectionObserver | null = null;
-    if (typeof IntersectionObserver !== "undefined") {
-      io = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            if (entry.isIntersecting) {
-              show(entry.target);
-              io?.unobserve(entry.target);
-            }
-          }
-        },
-        { threshold: 0.12, rootMargin: "0px 0px -6% 0px" },
-      );
-    }
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const vh = window.innerHeight || 1;
+      for (const el of els) {
+        const rect = el.getBoundingClientRect();
+        const h = Math.max(rect.height, 1);
+        // raw = 1 once the element has fully entered from the bottom edge.
+        const raw = (vh - rect.top) / h;
+        const stagger = Number(el.dataset["stagger"] ?? 0);
+        const p = Math.min(1, Math.max(0, (raw - stagger) / (1 - stagger)));
+        el.style.setProperty("--rv", p.toFixed(3));
+      }
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
 
-    for (const el of els) {
-      const r = el.getBoundingClientRect();
-      const onScreen = r.top < window.innerHeight * 0.95 && r.bottom > 0;
-      if (onScreen || !io) show(el);
-      else io.observe(el);
-    }
+    update();
     root.classList.add("hr-reveal-armed");
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll, { passive: true });
 
     return () => {
-      io?.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
       root.classList.remove("hr-reveal-armed");
-      for (const el of els) el.classList.remove("is-inview");
+      for (const el of els) el.style.removeProperty("--rv");
     };
   }, []);
 
   return (
     <section ref={rootRef} className="hr-info" id="features" aria-labelledby="hr-features-title">
       <div className="hr-info-inner">
-        <p className="hr-info-eyebrow" data-reveal>
+        <p className="hr-info-eyebrow" data-reveal data-stagger="0">
           Everything in one studio
         </p>
-        <h2 id="hr-features-title" className="hr-info-title" data-reveal style={{ "--d": "0.06s" } as React.CSSProperties}>
+        <h2 id="hr-features-title" className="hr-info-title" data-reveal data-stagger="0.04">
           A season of content, planned and published from your own PC.
         </h2>
-        <p className="hr-info-lede" data-reveal style={{ "--d": "0.12s" } as React.CSSProperties}>
+        <p className="hr-info-lede" data-reveal data-stagger="0.08">
           Built for freelancers and small teams who manage social content for a handful of clients. Every draft, schedule
           and approval lives in a local SQLite database on your PC — nothing is uploaded to us.
         </p>
 
         <ul className="hr-features">
           {FEATURES.map((f, i) => (
-            <li
-              key={f.title}
-              className="hr-feature"
-              data-reveal
-              style={{ "--d": `${(i % 3) * 0.08}s` } as React.CSSProperties}
-            >
+            <li key={f.title} className="hr-feature" data-reveal data-stagger={(i % 3) * 0.12}>
               <f.icon className="hr-feature-icon" aria-hidden="true" />
               <h3>{f.title}</h3>
               <p>{f.body}</p>
@@ -600,7 +597,7 @@ function HomeInfo() {
         </ul>
 
         <div className="hr-steps-wrap">
-          <div data-reveal>
+          <div data-reveal data-stagger="0">
             <p className="hr-info-eyebrow">How it works</p>
             <h2 className="hr-info-title hr-steps-title">Four steps, fully under your control</h2>
             <p className="hr-info-lede">
@@ -610,12 +607,7 @@ function HomeInfo() {
           </div>
           <ol className="hr-steps">
             {STEPS.map(([title, body], i) => (
-              <li
-                key={title}
-                className="hr-step"
-                data-reveal
-                style={{ "--d": `${i * 0.09}s` } as React.CSSProperties}
-              >
+              <li key={title} className="hr-step" data-reveal data-stagger={i * 0.1}>
                 <span className="hr-step-no" aria-hidden="true">
                   {i + 1}
                 </span>
@@ -626,7 +618,7 @@ function HomeInfo() {
           </ol>
         </div>
 
-        <div className="hr-cta-band" data-reveal>
+        <div className="hr-cta-band" data-reveal data-stagger="0">
           <div>
             <p className="hr-info-eyebrow">Ready when you are</p>
             <h2 className="hr-info-title">Open the studio and plan your next campaign.</h2>

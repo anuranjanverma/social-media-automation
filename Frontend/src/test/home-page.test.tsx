@@ -137,16 +137,16 @@ describe("public home page (Plan in Motion)", () => {
     ]);
   });
 
-  it("reveals the info section on scroll without leaving content hidden", async () => {
+  it("drives the info section reveal from scroll progress", async () => {
     renderHome();
     await screen.findByRole("heading", { name: "Plan in motion" });
 
     const info = document.getElementById("features")!;
     expect(info).toHaveClass("hr-reveal-armed");
-    const revealEls = info.querySelectorAll("[data-reveal]");
+    const revealEls = info.querySelectorAll<HTMLElement>("[data-reveal]");
     expect(revealEls.length).toBeGreaterThanOrEqual(9 + 4);
-    // jsdom has no IntersectionObserver: everything must be revealed immediately.
-    for (const el of revealEls) expect(el).toHaveClass("is-inview");
+    // jsdom rects are zero-height at the top: progress is 1, so nothing is hidden.
+    for (const el of revealEls) expect(Number(el.style.getPropertyValue("--rv"))).toBeGreaterThan(0.99);
   });
 
   it("marks the buttons as magnetic", async () => {

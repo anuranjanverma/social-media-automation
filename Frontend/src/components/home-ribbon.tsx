@@ -527,21 +527,71 @@ const STEPS = [
 ] as const;
 
 function HomeInfo() {
+  const rootRef = useRef<HTMLElement | null>(null);
+
+  // Reveal cards on scroll. Elements already on screen are marked visible before
+  // arming, so there is no flash and no hidden content without JS/IO.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof window === "undefined") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+
+    const els = Array.from(root.querySelectorAll<HTMLElement>("[data-reveal]"));
+    if (els.length === 0) return;
+
+    const show = (el: Element) => el.classList.add("is-inview");
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              show(entry.target);
+              io?.unobserve(entry.target);
+            }
+          }
+        },
+        { threshold: 0.12, rootMargin: "0px 0px -6% 0px" },
+      );
+    }
+
+    for (const el of els) {
+      const r = el.getBoundingClientRect();
+      const onScreen = r.top < window.innerHeight * 0.95 && r.bottom > 0;
+      if (onScreen || !io) show(el);
+      else io.observe(el);
+    }
+    root.classList.add("hr-reveal-armed");
+
+    return () => {
+      io?.disconnect();
+      root.classList.remove("hr-reveal-armed");
+      for (const el of els) el.classList.remove("is-inview");
+    };
+  }, []);
+
   return (
-    <section className="hr-info" id="features" aria-labelledby="hr-features-title">
+    <section ref={rootRef} className="hr-info" id="features" aria-labelledby="hr-features-title">
       <div className="hr-info-inner">
-        <p className="hr-info-eyebrow">Everything in one studio</p>
-        <h2 id="hr-features-title" className="hr-info-title">
+        <p className="hr-info-eyebrow" data-reveal>
+          Everything in one studio
+        </p>
+        <h2 id="hr-features-title" className="hr-info-title" data-reveal style={{ "--d": "0.06s" } as React.CSSProperties}>
           A season of content, planned and published from your own PC.
         </h2>
-        <p className="hr-info-lede">
+        <p className="hr-info-lede" data-reveal style={{ "--d": "0.12s" } as React.CSSProperties}>
           Built for freelancers and small teams who manage social content for a handful of clients. Every draft, schedule
           and approval lives in a local SQLite database on your PC — nothing is uploaded to us.
         </p>
 
         <ul className="hr-features">
-          {FEATURES.map((f) => (
-            <li key={f.title} className="hr-feature">
+          {FEATURES.map((f, i) => (
+            <li
+              key={f.title}
+              className="hr-feature"
+              data-reveal
+              style={{ "--d": `${(i % 3) * 0.08}s` } as React.CSSProperties}
+            >
               <f.icon className="hr-feature-icon" aria-hidden="true" />
               <h3>{f.title}</h3>
               <p>{f.body}</p>
@@ -550,7 +600,7 @@ function HomeInfo() {
         </ul>
 
         <div className="hr-steps-wrap">
-          <div>
+          <div data-reveal>
             <p className="hr-info-eyebrow">How it works</p>
             <h2 className="hr-info-title hr-steps-title">Four steps, fully under your control</h2>
             <p className="hr-info-lede">
@@ -560,7 +610,12 @@ function HomeInfo() {
           </div>
           <ol className="hr-steps">
             {STEPS.map(([title, body], i) => (
-              <li key={title} className="hr-step">
+              <li
+                key={title}
+                className="hr-step"
+                data-reveal
+                style={{ "--d": `${i * 0.09}s` } as React.CSSProperties}
+              >
                 <span className="hr-step-no" aria-hidden="true">
                   {i + 1}
                 </span>
@@ -571,7 +626,7 @@ function HomeInfo() {
           </ol>
         </div>
 
-        <div className="hr-cta-band">
+        <div className="hr-cta-band" data-reveal>
           <div>
             <p className="hr-info-eyebrow">Ready when you are</p>
             <h2 className="hr-info-title">Open the studio and plan your next campaign.</h2>
@@ -589,7 +644,7 @@ function HomeInfo() {
           </div>
         </div>
 
-        <div className="hr-info-foot">
+        <div className="hr-info-foot" data-reveal>
           <Link to="/" className="hr-logo" aria-label="Social AI home">
             <img src="/logo-light.svg" alt="Social AI" width={502} height={106} />
           </Link>

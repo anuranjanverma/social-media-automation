@@ -137,6 +137,18 @@ describe("public home page (Plan in Motion)", () => {
     ]);
   });
 
+  it("reveals the info section on scroll without leaving content hidden", async () => {
+    renderHome();
+    await screen.findByRole("heading", { name: "Plan in motion" });
+
+    const info = document.getElementById("features")!;
+    expect(info).toHaveClass("hr-reveal-armed");
+    const revealEls = info.querySelectorAll("[data-reveal]");
+    expect(revealEls.length).toBeGreaterThanOrEqual(9 + 4);
+    // jsdom has no IntersectionObserver: everything must be revealed immediately.
+    for (const el of revealEls) expect(el).toHaveClass("is-inview");
+  });
+
   it("marks the buttons as magnetic", async () => {
     renderHome();
     await screen.findByRole("heading", { name: "Plan in motion" });

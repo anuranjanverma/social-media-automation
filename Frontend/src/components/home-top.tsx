@@ -71,11 +71,26 @@ export function HomeTop() {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     let raf = 0;
+    let lastP = "";
     const update = () => {
       raf = 0;
       const rect = el.getBoundingClientRect();
+      // Past the hero: pin the end state and let CSS pause its idle animations.
+      const past = rect.bottom <= 0;
+      el.classList.toggle("is-past", past);
+      if (past) {
+        if (lastP !== "1") {
+          lastP = "1";
+          el.style.setProperty("--ht-p", "1");
+        }
+        return;
+      }
       const p = Math.min(1, Math.max(0, -rect.top / Math.max(1, rect.height)));
-      el.style.setProperty("--ht-p", p.toFixed(3));
+      const next = p.toFixed(3);
+      if (next !== lastP) {
+        lastP = next;
+        el.style.setProperty("--ht-p", next);
+      }
     };
     const onScroll = () => {
       if (!raf) raf = requestAnimationFrame(update);
@@ -88,6 +103,7 @@ export function HomeTop() {
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
       el.style.removeProperty("--ht-p");
+      el.classList.remove("is-past");
     };
   }, []);
 

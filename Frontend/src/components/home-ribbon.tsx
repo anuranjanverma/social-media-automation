@@ -555,9 +555,17 @@ function HomeInfo() {
     if (els.length === 0) return;
 
     let raf = 0;
+    const last = new Map<HTMLElement, number>();
     const update = () => {
       raf = 0;
       const vh = window.innerHeight || 1;
+      // Ignore the section entirely while it is far outside the viewport, so
+      // scrolling the ribbon above never pays for these layout reads.
+      const section = root.getBoundingClientRect();
+      if (section.top > vh + 120 || section.bottom < -120) return;
+
+      // Batch all reads first, then all writes — avoids layout thrash per card.
+      const next: Array<[HTMLElement, number]> = [];
       for (const el of els) {
         const rect = el.getBoundingClientRect();
         const h = Math.max(rect.height, 1);
@@ -565,6 +573,12 @@ function HomeInfo() {
         const raw = (vh - rect.top) / h;
         const stagger = Number(el.dataset["stagger"] ?? 0);
         const p = Math.min(1, Math.max(0, (raw - stagger) / (1 - stagger)));
+        next.push([el, p]);
+      }
+      for (const [el, p] of next) {
+        const prev = last.get(el);
+        if (prev !== undefined && Math.abs(prev - p) < 0.002) continue;
+        last.set(el, p);
         el.style.setProperty("--rv", p.toFixed(3));
       }
     };

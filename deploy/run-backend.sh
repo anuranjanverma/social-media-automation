@@ -22,6 +22,7 @@ while true; do
     fi
     echo "$(date -u +%FT%TZ) starting backend (ttl ${TTL}s)" >> "$LOG"
     timeout --signal=TERM --kill-after=5 "$TTL" "$PY" -m backend.server >> "$DATA/backend.log" 2>&1 < /dev/null
-    echo "$(date -u +%FT%TZ) backend exited status=$?" >> "$LOG"
+    STATUS=$?
+    echo "$(date -u +%FT%TZ) backend exited status=$STATUS" >> "$LOG"
     sleep 2
 done

@@ -69,6 +69,7 @@ const ALLOWED_TAGS = new Set([
   "tr",
   "th",
   "td",
+  "img",
 ]);
 const DROP_TAGS = new Set([
   "script",
@@ -90,7 +91,6 @@ const DROP_TAGS = new Set([
   "audio",
   "source",
   "canvas",
-  "img",
 ]);
 
 const str = (v: unknown, max = 20_000) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -127,9 +127,13 @@ export function htmlToText(html: string): string {
   return new DOMParser().parseFromString(`<body>${html}</body>`, "text/html").body.textContent?.replace(/\s+/g, " ").trim() ?? "";
 }
 
+const MEDIA_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
 /**
- * Keep only safe article markup. Unknown tags are unwrapped, dangerous tags and
- * every attribute except an http(s) href on links are removed.
+ * Keep only safe article markup. Unknown tags are unwrapped, dangerous tags are
+ * removed, and every attribute is stripped except http(s) hrefs on links and
+ * the article image allowlist (gallery images inserted from the post's
+ * attachments, either an http(s) URL or the local /api/media/<id> path).
  */
 export function sanitizeArticleHtml(value: string): string {
   let html = str(value, 200_000);
@@ -160,16 +164,41 @@ export function sanitizeArticleHtml(value: string): string {
         continue;
       }
       const href = tag === "a" ? (el.getAttribute("href") ?? "").trim() : "";
+      const src = tag === "img" ? (el.getAttribute("src") ?? "").trim() : "";
+      const alt = tag === "img" ? (el.getAttribute("alt") ?? "").trim().slice(0, 200) : "";
+      const attachment = tag === "figure" ? (el.getAttribute("data-attachment") ?? "").trim() : "";
       for (const attr of Array.from(el.attributes)) el.removeAttribute(attr.name);
       if (tag === "a" && /^https?:\/\//i.test(href)) {
         el.setAttribute("href", href);
         el.setAttribute("rel", "noopener noreferrer");
         el.setAttribute("target", "_blank");
       }
+      if (tag === "img" && (/^https?:\/\//i.test(src) || /^\/api\/media\/[A-Za-z0-9_-]{1,64}(?:\?[^"']*)?$/.test(src))) {
+        el.setAttribute("src", src);
+        if (alt) el.setAttribute("alt", alt);
+        el.setAttribute("loading", "lazy");
+      }
+      if (tag === "figure" && MEDIA_ID.test(attachment)) el.setAttribute("data-attachment", attachment);
     }
   };
   walk(doc.body);
   return doc.body.innerHTML.trim();
+}
+
+const escapeAttr = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * Markup for a gallery image inserted into the article. The attachment id is
+ * carried on the figure so the image can be traced back to its local asset.
+ */
+export function imageFigure(attachment: { id: string; url: string; alt?: string }): string {
+  const alt = escapeAttr((attachment.alt ?? "").slice(0, 200));
+  return (
+    `<figure data-attachment="${escapeAttr(attachment.id)}">` +
+    `<img src="${escapeAttr(attachment.url)}" alt="${alt}" loading="lazy" />` +
+    (alt ? `<figcaption>${alt}</figcaption>` : "") +
+    `</figure>`
+  );
 }
 
 export function buildArticlePrompt(req: ArticleRequest): { system: string; user: string } {

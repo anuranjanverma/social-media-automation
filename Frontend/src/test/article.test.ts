@@ -3,6 +3,7 @@ import {
   ArticleError,
   buildArticlePrompt,
   generateArticle,
+  imageFigure,
   mockArticleResponse,
   sanitizeArticleHtml,
   validateArticle,
@@ -32,6 +33,28 @@ describe("WordPress article HTML allowlist", () => {
 
   it("wraps plain text in paragraphs", () => {
     expect(sanitizeArticleHtml("First line\n\nSecond line")).toBe("<p>First line</p><p>Second line</p>");
+  });
+
+  it("keeps safe gallery images and strips unsafe ones", () => {
+    const html =
+      '<figure data-attachment="abc123" onclick="x()"><img src="/api/media/abc123" alt="Chart" onerror="evil()" /><figcaption>Chart</figcaption></figure>' +
+      '<img src="javascript:alert(1)" alt="bad" />' +
+      '<img src="https://cdn.example.com/pic.png" alt="Remote" />' +
+      '<figure data-attachment="bad id!"><img src="/api/media/abc" /></figure>';
+    const safe = sanitizeArticleHtml(html);
+    expect(safe).toContain('<figure data-attachment="abc123">');
+    expect(safe).toContain('<img src="/api/media/abc123" alt="Chart" loading="lazy">');
+    expect(safe).toContain('<img src="https://cdn.example.com/pic.png" alt="Remote" loading="lazy">');
+    expect(safe).not.toMatch(/onclick|onerror|javascript:/i);
+    expect(safe).not.toContain("bad id!");
+  });
+
+  it("builds escaped image figures", () => {
+    const figure = imageFigure({ id: "m1", url: "/api/media/m1", alt: 'A "quoted" <caption>' });
+    expect(figure).toContain('data-attachment="m1"');
+    expect(figure).toContain('src="/api/media/m1"');
+    expect(figure).toContain("&quot;quoted&quot;");
+    expect(figure).not.toContain("<caption>");
   });
 });
 

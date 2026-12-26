@@ -35,15 +35,28 @@ implicitly, which is what the backend's `_host_ok()` check requires.
 
 ## Backend process
 
-There is no systemd/sudo for the account. The backend is started detached and
-kept alive by a cron watchdog (every minute):
+There is no systemd/sudo for the account, and every process has a hard
+`RLIMIT_CPU=120s` limit set by the host — a long-running Python server is
+killed by `SIGXCPU` after roughly 40–60 minutes. Two scripts deal with that:
+
+| Script | Role |
+|---|---|
+| `start-backend.sh` | cron watchdog, runs every minute; launches the supervisor if its `flock` is free |
+| `run-backend.sh` | supervisor loop; runs the backend under `timeout 1200` and restarts it on exit |
+
+The supervisor recycles the backend every 20 minutes (`SOCIALAI_BACKEND_TTL`,
+default `1200` seconds) — well before the CPU limit — and restarts it within
+seconds if it exits for any reason. Each start/exit is logged to
+`~/socialai-data/watchdog.log` (`backend exited status=152` confirms the CPU
+limit killed it). One supervisor is guaranteed by `flock` on
+`~/socialai-data/supervisor.lock`.
 
 ```cron
 * * * * * /bin/bash /home2/webkarma/socialai-data/start-backend.sh >/dev/null 2>&1
 ```
 
-`start-backend.sh` is a no-op when `/api/health` already answers, so the cron
-job only restarts the backend after a crash or reboot.
+Install both scripts with the Python path baked in (replace `__PYTHON_BIN__`
+with the `uv` python), `chmod 700` them, and add the cron line above.
 
 Environment (`~/socialai-data/backend.env`, `600`):
 
@@ -85,11 +98,14 @@ SOCIALAI_OAUTH_REDIRECT_URI=https://socialai.webkarma.co/api/oauth/callback
 4. Install `deploy/.htaccess` as the docroot `.htaccess` and
    `deploy/api-proxy.php` as the docroot `api-proxy.php`.
 
-5. Restart the backend if needed:
+5. Restarting the backend: the supervisor recycles it automatically (every
+   `SOCIALAI_BACKEND_TTL` seconds, or after a crash). To force a restart, wait
+   for the next cycle or stop the supervisor (it cannot be signalled reliably
+   from an SSH session on this host, because jailshell gives each session its
+   own PID namespace) and let the cron watchdog launch a fresh one.
 
-   ```sh
-   kill "$(cat ~/socialai-data/backend.pid)"; bash ~/socialai-data/start-backend.sh
-   ```
+   For diagnosing, `~/socialai-data/watchdog.log` records every supervisor
+   start and every `backend exited status=...` line.
 
 ## Verification
 

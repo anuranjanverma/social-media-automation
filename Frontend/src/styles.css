@@ -1266,6 +1266,70 @@ body:has(.public-dark) {
   }
 }
 
+/* WordPress-style editable article surface. */
+.we-editor {
+  word-break: break-word;
+}
+.we-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.we-editor > * + * {
+  margin-top: 0.9em;
+}
+.we-editor h2 {
+  font-size: 1.5rem;
+  line-height: 1.3;
+  font-weight: 650;
+}
+.we-editor h3 {
+  font-size: 1.2rem;
+  line-height: 1.35;
+  font-weight: 600;
+}
+.we-editor ul {
+  list-style: disc;
+  padding-left: 1.5rem;
+}
+.we-editor ol {
+  list-style: decimal;
+  padding-left: 1.5rem;
+}
+.we-editor li + li {
+  margin-top: 0.25em;
+}
+.we-editor blockquote {
+  border-left: 3px solid var(--primary);
+  padding-left: 0.9rem;
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+.we-editor a {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.we-editor figure {
+  margin: 1.25em 0;
+}
+.we-editor img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.75rem;
+}
+.we-editor figcaption {
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+.we-editor hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1.5em 0;
+}
+
 /* Magnetic buttons: JS lerps the translate per frame; this only hints the compositor. */
 .home-ribbon [data-magnetic] {
   will-change: transform;

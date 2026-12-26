@@ -7,7 +7,6 @@ import {
   CalendarClock,
   CheckCircle2,
   CloudUpload,
-  Eye,
   FileText,
   Globe2,
   KeyRound,
@@ -30,7 +29,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { generateArticle, htmlToText, imageFigure, sanitizeArticleHtml, validateArticle, type Article } from "@/lib/article";
+import { generateArticle, htmlToText, imageFigure, validateArticle, type Article } from "@/lib/article";
+import { ArticleEditor, type ArticleEditorHandle } from "@/components/article-editor";
 import { backendFetch } from "@/lib/db/python";
 import { pad } from "@/lib/dates";
 import { envQuery } from "@/lib/hooks";
@@ -114,7 +114,7 @@ function BlogPage() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachBusy, setAttachBusy] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
-  const contentRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<ArticleEditorHandle | null>(null);
 
   const [appDialog, setAppDialog] = useState(false);
   const [connBusy, setConnBusy] = useState<"oauth" | "basic" | "test" | "disconnect" | null>(null);
@@ -456,28 +456,13 @@ function BlogPage() {
     setApproved(false);
   }
 
-  /** Insert a gallery image into the article HTML at the cursor. */
+  /** Insert a gallery image into the article at the cursor in the visual editor. */
   function insertAttachment(attachment: Attachment) {
     if (!article) return;
     // Relative path, not the preview URL: never write the local session token into article HTML.
     const snippet = imageFigure({ id: attachment.id, url: `/api/media/${attachment.id}`, alt: attachment.filename.replace(/\.[a-z0-9]+$/i, "") });
-    const area = contentRef.current;
-    const content = article.content;
-    const start = area?.selectionStart ?? content.length;
-    const end = area?.selectionEnd ?? content.length;
-    const next = `${content.slice(0, start)}${snippet}${content.slice(end)}`;
-    updateArticle({ content: next });
-    const caret = start + snippet.length;
-    requestAnimationFrame(() => {
-      if (!contentRef.current) return;
-      contentRef.current.focus();
-      contentRef.current.setSelectionRange(caret, caret);
-    });
+    editorRef.current?.insertHtml(snippet);
   }
-
-  /** Swap local /api/media paths for authenticated preview URLs in the safe-HTML preview only. */
-  const previewHtml = (html: string) =>
-    sanitizeArticleHtml(html).replace(/src="\/api\/media\/([A-Za-z0-9_-]+)(?:\?[^"]*)?"/g, (_m, id: string) => `src="${repo.mediaUrl(id)}"`);
 
   return (
     <div className="space-y-6">
@@ -737,8 +722,15 @@ function BlogPage() {
                   <Textarea id="blog-excerpt" value={article.excerpt} onChange={(e) => updateArticle({ excerpt: e.target.value })} rows={2} />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="blog-content">Article HTML</Label>
-                  <Textarea id="blog-content" ref={contentRef} className="min-h-[22rem] font-mono text-xs" value={article.content} onChange={(e) => updateArticle({ content: e.target.value })} />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label>Article content</Label>
+                    <span className="text-xs text-muted-foreground">Edit visually, or switch to Code for the HTML source</span>
+                  </div>
+                  <ArticleEditor
+                    ref={editorRef}
+                    value={article.content}
+                    onChange={(content) => updateArticle({ content })}
+                  />
                 </div>
                 <div className="space-y-2 rounded-xl border bg-background p-3 sm:col-span-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -818,16 +810,6 @@ function BlogPage() {
                   <Input id="blog-seo-description" value={article.seo_description} onChange={(e) => updateArticle({ seo_description: e.target.value })} />
                 </div>
               </div>
-
-              <details className="rounded-xl border bg-background p-3">
-                <summary className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium">
-                  <Eye className="h-4 w-4" /> Preview safe HTML
-                </summary>
-                <div
-                  className="mt-3 space-y-3 text-sm [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:text-lg [&_h3]:font-semibold [&_li]:ml-5 [&_li]:list-disc [&_p]:leading-relaxed [&_a]:text-primary [&_a]:underline"
-                  dangerouslySetInnerHTML={{ __html: previewHtml(article.content) }}
-                />
-              </details>
 
               <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-background p-3">
                 {approved ? (

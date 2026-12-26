@@ -543,6 +543,33 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/wordpress/publish-now":
                 d = self._json()
                 return self._send(200, publish_wordpress_now(CONN, str(d.get("post_id") or "")))
+            if path == "/api/posts/publish-all":
+                d = self._json()
+                raw = d.get("post_ids")
+                if not isinstance(raw, list):
+                    raise ValueError("post_ids must be a list.")
+                ids: list[str] = []
+                for value in raw:
+                    pid = str(value or "").strip()
+                    if pid and pid not in ids:
+                        ids.append(pid)
+                if len(ids) > 100:
+                    raise ValueError("At most 100 posts can be published in one request.")
+                results = []
+                for pid in ids:
+                    try:
+                        results.append(publish_post_now(CONN, pid))
+                    except Exception:  # noqa: BLE001 - one post must not abort the batch
+                        log.exception("immediate publish failed for post %s", pid)
+                        results.append(
+                            {
+                                "post_id": pid,
+                                "platform": "",
+                                "status": "failed",
+                                "message": "Publishing failed unexpectedly. Check the activity log.",
+                            }
+                        )
+                return self._send(200, {"ok": True, "results": results})
             if path == "/api/ai/models":
                 d = self._json()
                 row = CONN.execute("SELECT * FROM ai_providers WHERE id = ?", (d["provider_id"],)).fetchone()
@@ -1253,6 +1280,82 @@ def publish_wordpress_now(conn, post_id: str) -> dict:
         raise
     _apply_wordpress_result(conn, post, result, status="publish")
     return _wordpress_result(post_id, result, local_status="published")
+
+
+def publish_post_now(conn, post_id: str) -> dict:
+    """Publish one post immediately where a real adapter exists.
+
+    Returns a per-platform result: `published`, `uploaded`, `skipped`, or
+    `failed`. Platforms without an adapter are reported honestly as skipped and
+    never marked published.
+    """
+    with db._lock:
+        row = conn.execute(
+            "SELECT p.*, cl.timezone AS client_timezone, "
+            "       sc.id AS connection_id, sc.status AS connection_status, "
+            "       ma.path AS media_path "
+            "FROM posts p "
+            "LEFT JOIN clients cl ON cl.id = p.client_id "
+            "LEFT JOIN social_connections sc ON sc.client_id = p.client_id AND sc.platform = p.platform "
+            "LEFT JOIN media_assets ma ON ma.id = p.media_asset_id "
+            "WHERE p.id = ? LIMIT 1",
+            (post_id,),
+        ).fetchone()
+    if not row:
+        return {"post_id": post_id, "platform": "", "status": "failed", "message": "That post no longer exists."}
+    post = dict(row)
+    platform = str(post.get("platform") or "")
+    our_status = str(post.get("status") or "")
+    if our_status == "published":
+        return {"post_id": post_id, "platform": platform, "status": "skipped", "message": "Already published."}
+    if our_status == "rejected":
+        return {"post_id": post_id, "platform": platform, "status": "skipped", "message": "Rejected posts are not published."}
+
+    if platform == "wordpress":
+        try:
+            result = publish_wordpress_now(conn, post_id)
+        except wordpress.PublishError as e:
+            return {"post_id": post_id, "platform": platform, "status": "failed", "message": e.message}
+        message = "Published to WordPress"
+        if result.get("url"):
+            message = f"{message}: {result['url']}"
+        return {"post_id": post_id, "platform": platform, "status": "published", "message": message}
+
+    if platform == "youtube":
+        current = datetime.now(timezone.utc)
+        try:
+            scheduled = youtube.scheduled_utc(post.get("scheduled_at"), post.get("client_timezone"))
+        except youtube.PublishError:
+            scheduled = current
+        # Upload immediately: min(scheduled, current) disables native scheduling.
+        with db._lock:
+            conn.execute(
+                "UPDATE posts SET status = 'scheduled', updated_at = ? WHERE id = ? AND status != 'published'",
+                (now_iso(), post_id),
+            )
+        _upload_youtube_post(conn, post, min(scheduled, current), current)
+        with db._lock:
+            fresh = conn.execute(
+                "SELECT status, external_post_id, external_status, fail_reason, privacy FROM posts WHERE id = ?",
+                (post_id,),
+            ).fetchone()
+        if fresh and fresh["external_post_id"]:
+            return {
+                "post_id": post_id,
+                "platform": platform,
+                "status": "uploaded",
+                "message": f"Uploaded to YouTube ({fresh['privacy'] or 'private'}) — the worker confirms publication shortly.",
+            }
+        reason = (fresh["fail_reason"] if fresh else None) or "YouTube upload did not start. Check the post for details."
+        return {"post_id": post_id, "platform": platform, "status": "failed", "message": reason}
+
+    reason = f"No real publishing adapter for {platform or 'this platform'} yet — not published."
+    with db._lock:
+        conn.execute(
+            "UPDATE posts SET status = 'failed', fail_reason = ?, updated_at = ? WHERE id = ?",
+            (reason, now_iso(), post_id),
+        )
+    return {"post_id": post_id, "platform": platform, "status": "skipped", "message": reason}
 
 
 def process_due_posts(conn=None):

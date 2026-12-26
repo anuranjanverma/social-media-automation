@@ -9,7 +9,8 @@ const PUBLIC_NAV = [
 ] as const;
 
 /**
- * Shared layout for the public pages (home, about, privacy, terms, contact).
+ * Light Field Planner shell used by the sign-in page (the studio's own pages
+ * use AppShell). The public marketing pages use PublicChrome instead.
  * Deliberately has no sign-in button: the studio portal is reached only by
  * opening /dashboard (or /login) directly.
  */
@@ -55,25 +56,5 @@ export function SiteChrome({ children }: { children: ReactNode }) {
         </div>
       </footer>
     </div>
-  );
-}
-
-export function Prose({ title, intro, updated, children }: { title: string; intro: string; updated?: string; children: ReactNode }) {
-  return (
-    <div className="mx-auto w-full max-w-3xl px-4 py-12 sm:px-6 lg:py-16">
-      <h1 className="text-4xl font-semibold sm:text-5xl">{title}</h1>
-      {intro && <p className="mt-4 text-lg text-muted-foreground">{intro}</p>}
-      {updated && <p className="mt-2 text-xs uppercase tracking-wide text-muted-foreground">Last updated {updated}</p>}
-      <div className="mt-10 space-y-8 text-[15px] leading-relaxed">{children}</div>
-    </div>
-  );
-}
-
-export function Section({ heading, children }: { heading: string; children: ReactNode }) {
-  return (
-    <section>
-      <h2 className="font-display text-2xl font-semibold">{heading}</h2>
-      <div className="mt-3 space-y-3 text-muted-foreground">{children}</div>
-    </section>
   );
 }

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { LogOut } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
+import { HoldButton } from "@/components/action-buttons";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -126,7 +127,16 @@ function AccountSection() {
             Signed in as <span className="font-medium text-foreground">{status.user.display_name || status.user.username}</span> (@{status.user.username} · {status.user.role})
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={signOut}><LogOut /> Sign out</Button>
+        <HoldButton
+          variant="outline"
+          size="sm"
+          holdMs={900}
+          holdingLabel="Keep holding…"
+          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+          onHold={signOut}
+        >
+          <LogOut /> Hold to sign out
+        </HoldButton>
       </div>
       <form className="space-y-4 border-t pt-4" onSubmit={submit} noValidate>
         <h3 className="text-sm font-semibold">Change password</h3>

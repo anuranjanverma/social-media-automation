@@ -1,9 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil } from "lucide-react";
+import { Pencil, Send } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/app-shell";
+import { ProgressButton } from "@/components/action-buttons";
 import { PostEditDialog, type PostEditMode } from "@/components/post-edit-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -48,10 +49,48 @@ export function PostsPage() {
   const [mediaRequired, setMediaRequired] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [editingPost, setEditingPost] = useState<EditingPost | null>(null);
+  const [publishing, setPublishing] = useState(false);
+  const [publishProgress, setPublishProgress] = useState(0);
   const selectedClient = clients.find((c) => c.id === clientFilter) ?? null;
   const visiblePosts = selectedClient ? posts.filter((p) => p.client_id === selectedClient.id) : posts;
   const isYouTube = platform === "youtube";
   const refresh = () => qc.invalidateQueries({ queryKey: ["posts"] });
+  const publishable = visiblePosts.filter((p) => p.status !== "published" && p.status !== "rejected");
+
+  /** Publish every visible post to its platform. Only YouTube and WordPress really publish; others are reported as skipped. */
+  const publishAll = async () => {
+    if (!publishable.length) return void toast.error("No posts to publish in this view.");
+    setPublishing(true);
+    setPublishProgress(0.05);
+    const timer = window.setInterval(() => setPublishProgress((p) => Math.min(0.9, p + 0.06)), 300);
+    try {
+      const { results } = await repo.publishAllPosts(publishable.map((p) => p.id));
+      setPublishProgress(1);
+      const done = results.filter((r) => r.status === "published" || r.status === "uploaded");
+      const skipped = results.filter((r) => r.status === "skipped");
+      const failed = results.filter((r) => r.status === "failed");
+      if (done.length) {
+        toast.success(`Published ${done.length} of ${results.length} post${results.length === 1 ? "" : "s"}`, {
+          description: skipped[0]?.message,
+        });
+      }
+      if (failed.length) {
+        toast.error(`${failed.length} post${failed.length === 1 ? "" : "s"} failed to publish`, {
+          description: failed[0]?.message,
+        });
+      }
+      if (skipped.length && !done.length) {
+        toast.info(`${skipped.length} post${skipped.length === 1 ? "" : "s"} skipped`, { description: skipped[0]?.message });
+      }
+      refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not publish the posts.");
+    } finally {
+      window.clearInterval(timer);
+      setPublishing(false);
+      setPublishProgress(0);
+    }
+  };
 
   const create = async (status: string) => {
     if (isYouTube) {
@@ -130,17 +169,29 @@ export function PostsPage() {
         title="Posts & approvals"
         subtitle="Draft → pending → approved → scheduled. YouTube posts publish through the connected channel."
         actions={
-          <Select value={clientFilter} onValueChange={setClientFilter}>
-            <SelectTrigger className="w-52" aria-label="Client view">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL_CLIENTS}>All clients</SelectItem>
-              {clients.map((client) => (
-                <SelectItem key={client.id} value={client.id}>{client.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={clientFilter} onValueChange={setClientFilter}>
+              <SelectTrigger className="w-52" aria-label="Client view">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_CLIENTS}>All clients</SelectItem>
+                {clients.map((client) => (
+                  <SelectItem key={client.id} value={client.id}>{client.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <ProgressButton
+              variant="highlight"
+              onClick={() => void publishAll()}
+              loading={publishing}
+              progress={publishProgress}
+              loadingLabel="Publishing…"
+              disabled={publishable.length === 0}
+            >
+              <Send /> Publish content
+            </ProgressButton>
+          </div>
         }
       />
       {selectedClient && (

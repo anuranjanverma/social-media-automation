@@ -1083,6 +1083,27 @@ export async function publishWordpressNow(postId: string): Promise<WordpressResu
   return (await res.json()) as WordpressResult;
 }
 
+export type PublishNowResult = {
+  post_id: string;
+  platform: string;
+  /** published | uploaded | skipped | failed */
+  status: string;
+  message: string;
+};
+
+/**
+ * Publish posts immediately to every platform they target. Only YouTube and
+ * WordPress have real adapters; other platforms come back as `skipped` with
+ * an honest reason — nothing is ever marked published without publishing.
+ */
+export async function publishAllPosts(postIds: string[]): Promise<{ ok: boolean; results: PublishNowResult[] }> {
+  const res = await backendFetch("/api/posts/publish-all", {
+    method: "POST",
+    body: JSON.stringify({ post_ids: postIds }),
+  });
+  return (await res.json()) as { ok: boolean; results: PublishNowResult[] };
+}
+
 export const listAccounts = () => all<SocialAccount>("SELECT * FROM social_accounts ORDER BY platform, display_name");
 export async function saveAccount(a: Partial<SocialAccount> & { platform: string; display_name: string }) {
   const id = a.id ?? uid();

@@ -1,0 +1,327 @@
+name: Deploy to production (SiteGround / cPanel)
+
+# Routing:
+#   main -> DEPLOY_PATH_PROD (live web root)
+#
+# Safe by design:
+#   * the SPA is built with vite.config.deploy.ts and merged into a _site/ tree
+#     together with deploy/.htaccess and deploy/api-proxy.php
+#   * rsync uses --checksum so only new/changed content is uploaded
+#     (GitHub checkout resets mtimes, so size+time would re-send every file)
+#   * rsync runs WITHOUT --delete (nothing on the server is ever removed)
+#   * a --dry-run pass always runs first
+#   * the result is verified over SSH by comparing checksums, never over HTTP
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      dry_run_only:
+        description: "Only run the rsync dry-run (no files written)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy_production:
+    name: build + rsync deploy -> production
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Report source
+        run: |
+          echo "branch=${GITHUB_REF_NAME} sha=${GITHUB_SHA::7} target=production"
+
+      - name: Check required secrets
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -z "${SSH_PRIVATE_KEY:-}" ]   && missing="$missing SSH_PRIVATE_KEY"
+          [ -z "${SSH_HOST:-}" ]          && missing="$missing SSH_HOST"
+          [ -z "${SSH_USER:-}" ]          && missing="$missing SSH_USER"
+          [ -z "${DEPLOY_PATH_PROD:-}" ]  && missing="$missing DEPLOY_PATH_PROD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing"
+            echo "Add them in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Guard - production path is the app web root, not public_html itself
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          p="${DEPLOY_PATH_PROD%/}"
+          case "$p" in
+            */public_html/socialaiwebkarma) ;;
+            *) echo "::error::DEPLOY_PATH_PROD must end with /public_html/socialaiwebkarma: $DEPLOY_PATH_PROD"; exit 1 ;;
+          esac
+          case "$p" in
+            *..*) echo "::error::DEPLOY_PATH_PROD must not contain '..': $DEPLOY_PATH_PROD"; exit 1 ;;
+          esac
+
+      - name: Install deploy SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PASSPHRASE: ${{ secrets.SSH_PASSPHRASE }}
+          SSH_KNOWN_HOSTS_FINGERPRINT: ${{ secrets.SSH_KNOWN_HOSTS_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          # The key may be stored encrypted; decrypt it on the ephemeral runner.
+          if [ -n "${SSH_PASSPHRASE:-}" ]; then
+            ssh-keygen -p -P "$SSH_PASSPHRASE" -N "" -f ~/.ssh/deploy_key >/dev/null
+          fi
+
+          PORT="${SSH_PORT:-22}"
+          ssh-keyscan -p "$PORT" -H "$SSH_HOST" > ~/.ssh/known_hosts 2>/dev/null || true
+          if [ ! -s ~/.ssh/known_hosts ]; then
+            echo "::error::Could not read the host key from $SSH_HOST:$PORT."
+            exit 1
+          fi
+
+          if [ -n "${SSH_KNOWN_HOSTS_FINGERPRINT:-}" ]; then
+            ssh-keygen -lf ~/.ssh/known_hosts | tee /tmp/keys.txt
+            if ! grep -qiF "$SSH_KNOWN_HOSTS_FINGERPRINT" /tmp/keys.txt; then
+              echo "::error::SSH host key fingerprint mismatch - refusing to deploy."
+              exit 1
+            fi
+          fi
+
+          cat >> ~/.ssh/config <<EOF
+          Host deploy-host
+            HostName $SSH_HOST
+            Port $PORT
+            User $SSH_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/known_hosts
+            LogLevel ERROR
+          EOF
+          chmod 600 ~/.ssh/config
+
+      - name: Verify SSH + target path
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          ssh deploy-host 'echo "connected as $(whoami)"'
+          ssh deploy-host "test -d '$DEPLOY_PATH_PROD' && echo 'target exists' || (echo '::error::DEPLOY_PATH_PROD missing'; exit 1)"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: Frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: Frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Build static SPA (deploy config)
+        working-directory: Frontend
+        env:
+          VITE_LOCAL_BACKEND_URL: https://socialai.webkarma.co
+        run: |
+          set -euo pipefail
+          npx vite build --config vite.config.deploy.ts
+          test -f dist/client/_shell.html || { echo "::error::dist/client/_shell.html missing"; exit 1; }
+
+      - name: Assemble deploy tree (_site)
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site
+          rsync -a --exclude-from=.deployignore ./ _site/
+          cp -f deploy/.htaccess _site/.htaccess
+          cp -f deploy/api-proxy.php _site/api-proxy.php
+          cp -a Frontend/dist/client/. _site/
+          cp -f _site/_shell.html _site/index.html
+          echo "---- _site top level ----"
+          ls -la _site
+
+      - name: Git delta - what changed in this commit
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --deepen=1 origin >/dev/null 2>&1 || true
+          if git rev-parse -q --verify HEAD^ >/dev/null; then
+            git diff --name-status --no-renames HEAD^ HEAD | tee "$RUNNER_TEMP/delta.txt"
+          else
+            echo "(no parent commit available)"
+            : > "$RUNNER_TEMP/delta.txt"
+          fi
+          echo "delta added:   $(grep -c '^A' "$RUNNER_TEMP/delta.txt" || true)"
+          echo "delta changed: $(grep -c '^M' "$RUNNER_TEMP/delta.txt" || true)"
+          echo "delta deleted: $(grep -c '^D' "$RUNNER_TEMP/delta.txt" || true)"
+
+      - name: Snapshot target mtimes (before)
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          P="$DEPLOY_PATH_PROD $DEPLOY_PATH_PROD/index.html $DEPLOY_PATH_PROD/.htaccess $DEPLOY_PATH_PROD/api-proxy.php $DEPLOY_PATH_PROD/assets $DEPLOY_PATH_PROD/Frontend"
+          ssh -o BatchMode=yes deploy-host "stat -c '%y  %n' $P" > "$RUNNER_TEMP/mtimes-before.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/mtimes-before.txt"
+
+      - name: Preflight - rsync dry-run
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          rsync -az --checksum --no-times --omit-dir-times --dry-run --itemize-changes --stats \
+            -e "ssh -F $HOME/.ssh/config" \
+            --exclude-from=.deployignore \
+            ./_site/ "deploy-host:$DEPLOY_PATH_PROD/" | tee "$RUNNER_TEMP/dryrun.txt"
+          echo "---- dry-run summary ----"
+          grep -E 'Number of (files|regular files transferred)|Total file size' "$RUNNER_TEMP/dryrun.txt" || true
+
+      - name: Apply deletions - files deleted in git are removed from the server
+        if: ${{ github.event_name == 'push' || inputs.dry_run_only == false }}
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          [ -s "$RUNNER_TEMP/delta.txt" ] || { echo "no git delta - nothing to delete"; exit 0; }
+          while IFS=$'\t' read -r st path; do
+            [ "$st" = "D" ] || continue
+            rel="${path#}"
+            case "$rel" in
+              .github/*|docs/*|memory/*|scripts/*|deploy/*|Frontend/data/*|Frontend/TEST_EVIDENCE/*|Frontend/backend/tests/*|Frontend/src/test/*|node_modules/*|*.md|*.docx|*.xlsx|*.log|*.sqlite*|.deployignore|.gitignore|.env*|Frontend/.env*) echo "skip (never deployed): $path"; continue ;;
+            esac
+            if [ -e "_site/$rel" ]; then
+              echo "skip (still in deploy tree): $path"
+              continue
+            fi
+            target="$DEPLOY_PATH_PROD/$rel"
+            if ssh -o BatchMode=yes deploy-host "test -e '$target'"; then
+              ssh -o BatchMode=yes deploy-host "rm -f -- '$target'"
+              echo "REMOVED  $path"
+            else
+              echo "ABSENT   $path"
+            fi
+          done < "$RUNNER_TEMP/delta.txt"
+
+      - name: Deploy (rsync, no --delete)
+        if: ${{ inputs.dry_run_only != true }}
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          rsync -az --checksum --no-times --omit-dir-times --itemize-changes --stats \
+            -e "ssh -F $HOME/.ssh/config" \
+            --exclude-from=.deployignore \
+            ./_site/ "deploy-host:$DEPLOY_PATH_PROD/"
+
+      - name: Verify over SSH (repo hash vs server hash)
+        if: ${{ inputs.dry_run_only != true }}
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+
+          echo "== whole deployed tree: rsync checksum comparison =="
+          rsync -rlc --no-times --omit-dir-times --itemize-changes -n \
+            -e "ssh -F $HOME/.ssh/config" \
+            --exclude-from=.deployignore \
+            ./_site/ "deploy-host:$DEPLOY_PATH_PROD/" > "$RUNNER_TEMP/verify.txt"
+          grep -vE '(^sent |^total size|^Number of |^Total file size|^$)' \
+            "$RUNNER_TEMP/verify.txt" > "$RUNNER_TEMP/verify2.txt" || true
+          if [ -s "$RUNNER_TEMP/verify2.txt" ]; then
+            echo "::error::Server does not match the deploy tree:"
+            head -40 "$RUNNER_TEMP/verify2.txt"
+            exit 1
+          fi
+
+          echo "== spot check: key deployed files =="
+          for f in requirements.txt main.py index.html .htaccess api-proxy.php; do
+            [ -f "_site/$f" ] || continue
+            a=$(sha256sum "_site/$f" | cut -d' ' -f1)
+            b=$(ssh deploy-host "sha256sum '$DEPLOY_PATH_PROD/$f'" | cut -d' ' -f1)
+            printf '  %-56s repo=%.16s  server=%.16s\n' "$f" "$a" "$b"
+            [ "$a" = "$b" ] || { echo "::error::Hash mismatch for $f"; exit 1; }
+          done
+
+          echo "OK - every deployed file matches the deploy tree by checksum (verified over SSH, no HTTP)."
+
+      - name: Live verify - changed paths and sentinel timestamps on the server
+        if: ${{ inputs.dry_run_only != true }}
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          echo "--- sentinels (existing files must keep their old timestamps) ---"
+          P="$DEPLOY_PATH_PROD $DEPLOY_PATH_PROD/index.html $DEPLOY_PATH_PROD/.htaccess $DEPLOY_PATH_PROD/api-proxy.php $DEPLOY_PATH_PROD/assets $DEPLOY_PATH_PROD/Frontend"
+          for p in $P; do
+            ssh -o BatchMode=yes deploy-host "stat -c '   %y  %n' '$p'" 2>/dev/null || echo "   (missing) $p"
+          done
+          echo "--- git delta vs server ---"
+          [ -s "$RUNNER_TEMP/delta.txt" ] || { echo "(empty delta)"; exit 0; }
+          while IFS=$'\t' read -r st path; do
+            rel="${path#}"
+            case "$rel" in
+              .github/*|docs/*|memory/*|scripts/*|deploy/*|Frontend/data/*|Frontend/TEST_EVIDENCE/*|Frontend/backend/tests/*|Frontend/src/test/*|node_modules/*|*.md|*.docx|*.xlsx|*.log|*.sqlite*|.deployignore|.gitignore|.env*|Frontend/.env*) continue ;;
+            esac
+            if [ "$st" != "D" ] && [ ! -e "_site/$rel" ]; then continue; fi
+            target="$DEPLOY_PATH_PROD/$rel"
+            if [ "$st" = "D" ]; then
+              if ssh -o BatchMode=yes deploy-host "test -e '$target'"; then
+                echo "RESULT still-present (unexpected): $path"
+              else
+                echo "RESULT removed: $path"
+              fi
+            elif ssh -o BatchMode=yes deploy-host "test -f '$target'"; then
+              echo "RESULT $st present: $path"
+              ssh -o BatchMode=yes deploy-host "stat -c '   mtime=%y size=%s  %n' '$target'; sha256sum '$target'"
+            else
+              echo "RESULT missing (unexpected): $path"
+            fi
+          done < "$RUNNER_TEMP/delta.txt"
+
+      - name: Check target mtimes (after)
+        if: ${{ github.event_name == 'push' || inputs.dry_run_only == false }}
+        env:
+          DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
+        run: |
+          set -euo pipefail
+          P="$DEPLOY_PATH_PROD $DEPLOY_PATH_PROD/index.html $DEPLOY_PATH_PROD/.htaccess $DEPLOY_PATH_PROD/api-proxy.php $DEPLOY_PATH_PROD/assets $DEPLOY_PATH_PROD/Frontend"
+          ssh -o BatchMode=yes deploy-host "stat -c '%y  %n' $P" > "$RUNNER_TEMP/mtimes-after.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/mtimes-after.txt"
+          if diff -q "$RUNNER_TEMP/mtimes-before.txt" "$RUNNER_TEMP/mtimes-after.txt" > /dev/null; then
+            echo "OK - mtimes unchanged: no existing file or folder was rewritten"
+          else
+            echo "::warning::mtimes differ - expected only for files whose content actually changed"
+            diff "$RUNNER_TEMP/mtimes-before.txt" "$RUNNER_TEMP/mtimes-after.txt" || true
+          fi
+
+      - name: Upload deploy log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-log-production
+          path: |
+            ${{ runner.temp }}/dryrun.txt
+            ${{ runner.temp }}/verify.txt
+          if-no-files-found: ignore

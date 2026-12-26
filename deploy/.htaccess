@@ -1,8 +1,10 @@
 Options -Indexes
 RewriteEngine On
 
-# Proxy API requests to the local Python backend through PHP
-RewriteRule ^api/(.*)$ api-proxy.php [L,QSA]
+# Proxy API requests to the local Python backend through PHP.
+# [END] stops mod_rewrite from re-running this file on the rewritten URL
+# (otherwise the .php deny rule below would block api-proxy.php).
+RewriteRule ^api/(.*)$ api-proxy.php [END,QSA]
 
 # Block direct access to project internals
 RewriteRule ^(Frontend|deploy|docs|memory|scripts|cgi-bin)(/|$) - [F,L]

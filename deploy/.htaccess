@@ -1,0 +1,16 @@
+Options -Indexes
+RewriteEngine On
+
+# Proxy API requests to the local Python backend through PHP
+RewriteRule ^api/(.*)$ api-proxy.php [L,QSA]
+
+# Block direct access to project internals
+RewriteRule ^(Frontend|deploy|docs|memory|scripts|cgi-bin)(/|$) - [F,L]
+RewriteRule ^(main\.py|requirements\.txt|README\.md|\.env.*|\.git.*)$ - [F,L]
+RewriteRule \.(py|php|pyc|sqlite|sqlite3|log|md|ts|tsx)$ - [F,L]
+
+# Serve existing files/dirs, otherwise SPA fallback
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+RewriteRule ^ index.html [L]

@@ -1,21 +1,22 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
   CloudUpload,
-  Eye,
   FileText,
   Globe2,
   KeyRound,
+  ImagePlus,
   Loader2,
   RefreshCw,
   Server,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Upload,
   Unplug,
 } from "lucide-react";
@@ -28,7 +29,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { generateArticle, htmlToText, sanitizeArticleHtml, validateArticle, type Article } from "@/lib/article";
+import { generateArticle, htmlToText, imageFigure, validateArticle, type Article } from "@/lib/article";
+import { ArticleEditor, type ArticleEditorHandle } from "@/components/article-editor";
 import { backendFetch } from "@/lib/db/python";
 import { pad } from "@/lib/dates";
 import { envQuery } from "@/lib/hooks";
@@ -53,6 +55,23 @@ function parseArray(raw: string | undefined | null): string[] {
   try {
     const value = JSON.parse(raw || "[]");
     return Array.isArray(value) ? value.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+const IMAGE_ACCEPT = "image/jpeg,image/png,image/gif,image/webp";
+
+/** One gallery image kept separate from the featured image. */
+type Attachment = { id: string; filename: string; url: string };
+
+function parseAttachments(raw: string | undefined | null): Attachment[] {
+  try {
+    const value = JSON.parse(raw || "[]");
+    if (!Array.isArray(value)) return [];
+    return value
+      .filter((item): item is { id: string } => !!item && typeof item.id === "string" && item.id.length > 0)
+      .map((item) => ({ id: item.id, filename: String((item as { filename?: string }).filename ?? "Image"), url: repo.mediaUrl(item.id) }));
   } catch {
     return [];
   }
@@ -92,6 +111,10 @@ function BlogPage() {
   const [image, setImage] = useState<File | null>(null);
   const [mediaId, setMediaId] = useState<string | null>(null);
   const [busy, setBusy] = useState<"generate" | "draft" | "publish" | "schedule" | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachBusy, setAttachBusy] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const editorRef = useRef<ArticleEditorHandle | null>(null);
 
   const [appDialog, setAppDialog] = useState(false);
   const [connBusy, setConnBusy] = useState<"oauth" | "basic" | "test" | "disconnect" | null>(null);
@@ -129,6 +152,8 @@ function BlogPage() {
     setImage(null);
     setMediaId(null);
     setApproved(false);
+    setAttachments([]);
+    setAttachError(null);
   }
 
   const wordpressApp =
@@ -304,6 +329,7 @@ function BlogPage() {
       media_required: 0,
       external_status: savedPost?.external_status ?? "",
       fail_reason: savedPost?.fail_reason ?? null,
+      attachments: JSON.stringify(attachments.map((a) => ({ id: a.id, filename: a.filename }))),
     });
     setArticle(clean);
     setPostId(id);
@@ -387,6 +413,8 @@ function BlogPage() {
     setScheduledAt(post.scheduled_at ? post.scheduled_at.slice(0, 16) : localDateTime(15));
     setImage(null);
     setMediaId(post.media_asset_id);
+    setAttachments(parseAttachments(post.attachments));
+    setAttachError(null);
     setApproved(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -395,6 +423,46 @@ function BlogPage() {
     setApproved(false);
     setArticle((current) => (current ? { ...current, ...patch } : current));
   };
+
+  /** Upload one or more gallery images (never the featured image) and list them. */
+  async function addAttachments(files: FileList | null) {
+    const picked = Array.from(files ?? []).filter((f) => f.type.startsWith("image/"));
+    if (picked.length === 0) {
+      if (files && files.length > 0) setAttachError("Only JPEG, PNG, GIF and WebP images can be attached.");
+      return;
+    }
+    setAttachBusy(true);
+    setAttachError(null);
+    const added: Attachment[] = [];
+    const failed: string[] = [];
+    for (const file of picked) {
+      try {
+        const asset = await repo.uploadMedia(file);
+        added.push({ id: asset.id, filename: asset.filename || file.name, url: repo.mediaUrl(asset.id) });
+      } catch (e) {
+        failed.push(`${file.name}: ${(e as Error).message}`);
+      }
+    }
+    if (added.length > 0) {
+      setAttachments((current) => [...current, ...added]);
+      setApproved(false);
+    }
+    if (failed.length > 0) setAttachError(failed.join(" · "));
+    setAttachBusy(false);
+  }
+
+  function removeAttachment(id: string) {
+    setAttachments((current) => current.filter((a) => a.id !== id));
+    setApproved(false);
+  }
+
+  /** Insert a gallery image into the article at the cursor in the visual editor. */
+  function insertAttachment(attachment: Attachment) {
+    if (!article) return;
+    // Relative path, not the preview URL: never write the local session token into article HTML.
+    const snippet = imageFigure({ id: attachment.id, url: `/api/media/${attachment.id}`, alt: attachment.filename.replace(/\.[a-z0-9]+$/i, "") });
+    editorRef.current?.insertHtml(snippet);
+  }
 
   return (
     <div className="space-y-6">
@@ -654,8 +722,76 @@ function BlogPage() {
                   <Textarea id="blog-excerpt" value={article.excerpt} onChange={(e) => updateArticle({ excerpt: e.target.value })} rows={2} />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="blog-content">Article HTML</Label>
-                  <Textarea id="blog-content" className="min-h-[22rem] font-mono text-xs" value={article.content} onChange={(e) => updateArticle({ content: e.target.value })} />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label>Article content</Label>
+                    <span className="text-xs text-muted-foreground">Edit visually, or switch to Code for the HTML source</span>
+                  </div>
+                  <ArticleEditor
+                    ref={editorRef}
+                    value={article.content}
+                    onChange={(content) => updateArticle({ content })}
+                  />
+                </div>
+                <div className="space-y-2 rounded-xl border bg-background p-3 sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="inline-flex items-center gap-1.5 text-sm font-medium">
+                        <ImagePlus className="h-4 w-4" /> Attachments ({attachments.length})
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Extra images for the article body, separate from the featured image. Insert one to place it at the cursor in the HTML.
+                      </p>
+                    </div>
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm font-medium transition-colors hover:bg-accent">
+                      {attachBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
+                      {attachBusy ? "Uploading…" : "Add images"}
+                      <input
+                        type="file"
+                        accept={IMAGE_ACCEPT}
+                        multiple
+                        className="sr-only"
+                        disabled={attachBusy}
+                        aria-label="Add attachment images"
+                        onChange={(e) => {
+                          void addAttachments(e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {attachError && <p className="text-xs text-destructive">{attachError}</p>}
+                  {attachments.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No attachments yet. Add JPEG, PNG, GIF or WebP images (multiple at once is fine).</p>
+                  ) : (
+                    <ul className="grid gap-2 sm:grid-cols-2">
+                      {attachments.map((attachment) => {
+                        const inArticle = article.content.includes(`data-attachment="${attachment.id}"`) || article.content.includes(`/api/media/${attachment.id}`);
+                        return (
+                          <li key={attachment.id} className="flex gap-2 rounded-lg border p-2">
+                            <img className="h-16 w-16 shrink-0 rounded-md object-cover" src={attachment.url} alt={attachment.filename} />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <p className="truncate text-xs font-medium">{attachment.filename}</p>
+                              <p className="text-[11px] text-muted-foreground">{inArticle ? "In article" : "Not inserted yet"}</p>
+                              <div className="flex flex-wrap gap-1">
+                                <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => insertAttachment(attachment)} disabled={!article}>
+                                  <ImagePlus className="h-3.5 w-3.5" /> Insert
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                                  onClick={() => removeAttachment(attachment.id)}
+                                  aria-label={`Remove ${attachment.filename}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" /> Remove
+                                </Button>
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="blog-tags">Tags (max 10)</Label>
@@ -674,16 +810,6 @@ function BlogPage() {
                   <Input id="blog-seo-description" value={article.seo_description} onChange={(e) => updateArticle({ seo_description: e.target.value })} />
                 </div>
               </div>
-
-              <details className="rounded-xl border bg-background p-3">
-                <summary className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium">
-                  <Eye className="h-4 w-4" /> Preview safe HTML
-                </summary>
-                <div
-                  className="mt-3 space-y-3 text-sm [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:text-lg [&_h3]:font-semibold [&_li]:ml-5 [&_li]:list-disc [&_p]:leading-relaxed [&_a]:text-primary [&_a]:underline"
-                  dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }}
-                />
-              </details>
 
               <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-background p-3">
                 {approved ? (
@@ -762,6 +888,9 @@ function BlogPage() {
                     {post.external_status ? ` · ${post.external_status}` : ""}
                   </p>
                   {post.fail_reason && <p className="text-xs text-destructive">{post.fail_reason}</p>}
+                  {parseAttachments(post.attachments).length > 0 && (
+                    <p className="text-xs text-muted-foreground">{parseAttachments(post.attachments).length} attachment image{parseAttachments(post.attachments).length === 1 ? "" : "s"}</p>
+                  )}
                   {post.media_asset_id && (post.media_mime?.startsWith("image/") ? (
                     <img className="max-h-44 w-full rounded-xl object-contain" src={repo.mediaUrl(post.media_asset_id)} alt="Post media" />
                   ) : (

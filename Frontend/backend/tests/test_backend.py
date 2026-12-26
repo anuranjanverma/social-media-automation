@@ -102,7 +102,7 @@ class BackendTest(unittest.TestCase):
             "005_client_calendars", "006_global_calendar", "007_client_event_ownership",
             "008_topic_calendar", "009_client_social_handles", "010_social_oauth",
             "011_youtube_publishing", "012_post_media_required", "013_wordpress_publishing",
-            "014_wordpress_connection_kinds", "015_auth",
+            "014_wordpress_connection_kinds", "015_auth", "016_post_attachments",
         ))
         self.assertTrue(h["worker"]["running"])
 

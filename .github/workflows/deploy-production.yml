@@ -119,6 +119,9 @@ jobs:
             StrictHostKeyChecking yes
             UserKnownHostsFile ~/.ssh/known_hosts
             LogLevel ERROR
+            ControlMaster auto
+            ControlPath ~/.ssh/cm-%r@%h:%p
+            ControlPersist 10m
           EOF
           chmod 600 ~/.ssh/config
 
@@ -127,8 +130,7 @@ jobs:
           DEPLOY_PATH_PROD: ${{ secrets.DEPLOY_PATH_PROD }}
         run: |
           set -euo pipefail
-          ssh deploy-host 'echo "connected as $(whoami)"'
-          ssh deploy-host "test -d '$DEPLOY_PATH_PROD' && echo 'target exists' || (echo '::error::DEPLOY_PATH_PROD missing'; exit 1)"
+          ssh deploy-host "echo \"connected as \$(whoami)\"; test -d '$DEPLOY_PATH_PROD' && echo 'target exists' || { echo '::error::DEPLOY_PATH_PROD missing'; exit 1; }"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -257,13 +259,22 @@ jobs:
           fi
 
           echo "== spot check: key deployed files =="
+          ssh deploy-host "bash -s -- '$DEPLOY_PATH_PROD'" > "$RUNNER_TEMP/remote_hashes.txt" <<'REMOTE'
+          cd "$1" || exit 1
           for f in requirements.txt main.py index.html .htaccess api-proxy.php; do
-            [ -f "_site/$f" ] || continue
+            if [ -f "$f" ]; then echo "$f $(sha256sum "$f" | cut -d' ' -f1)"; fi
+          done
+          REMOTE
+          while read -r f b; do
+            [ -n "$f" ] || continue
             a=$(sha256sum "_site/$f" | cut -d' ' -f1)
-            b=$(ssh deploy-host "sha256sum '$DEPLOY_PATH_PROD/$f'" | cut -d' ' -f1)
             printf '  %-56s repo=%.16s  server=%.16s\n' "$f" "$a" "$b"
             [ "$a" = "$b" ] || { echo "::error::Hash mismatch for $f"; exit 1; }
-          done
+          done < "$RUNNER_TEMP/remote_hashes.txt"
+          if [ ! -s "$RUNNER_TEMP/remote_hashes.txt" ]; then
+            echo "::error::No remote hashes returned"
+            exit 1
+          fi
 
           echo "OK - every deployed file matches the deploy tree by checksum (verified over SSH, no HTTP)."
 
